@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8'?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/avtoolbox_facet_launcher_background" />
+    <foreground android:drawable="@drawable/avtoolbox_facet_foreground" />
+    <monochrome android:drawable="@drawable/avtoolbox_facet_monochrome" />
+</adaptive-icon>

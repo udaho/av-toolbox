@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AVToolbox icon and splash concepts</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #1c211f; background: #efede7; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1536px; margin: auto; padding: 49px 42px 39px; }
+  header { display: flex; justify-content: space-between; align-items: end; padding-bottom: 25px; border-bottom: 1px solid #c6c9bd; margin-bottom: 22px; gap: 25px; }
+  .topline, .category, .spec { font-family: Consolas, ui-monospace, monospace; text-transform: uppercase; letter-spacing: .095em; font-size: 13px; font-weight: 600; }
+  .topline { color: #49544b; margin: 0 0 8px; text-transform: none; }
+  h1 { font-size: clamp(30px, 4.4vw, 64px); font-weight: 660; letter-spacing: -.068em; line-height: .99; margin: 0; }
+  .spec { color: #56605a; text-align: right; line-height: 1.6; margin: 0 0 1px; }
+  section { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 17px; }
+  .card { background: #fffefa; border: 1px solid #d2d3c7; border-radius: 19px; padding: 21px; min-width: 0; }
+  .category { color: #59635b; margin: 0 0 5px; font-size: 11px; }
+  h2 { margin: 0 0 5px; font-size: 34px; font-weight: 650; letter-spacing: -.068em; line-height: 1.1; }
+  .caption { color: #4a554e; font-size: 14px; font-weight: 470; line-height: 1.4; margin: 0 0 12px; min-height: 59px; }
+  .icon-field { height: 151px; padding: 0 2px; display: flex; align-items: center; justify-content: center; gap: 19px; border-block: 1px solid #e6e6db; }
+  .primary, .circle, .compact, .mono { display: grid; place-items: center; background: var(--launcher); }
+  .primary { width: 115px; height: 115px; border-radius: 28px; box-shadow: 0 7px 13px #272e2b22; }
+  .mask-tests { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 6px; align-items: center; justify-items: center; }
+  .circle { width: 50px; height: 50px; border-radius: 50%; grid-column: 1 / -1; }
+  .compact { width: 24px; height: 24px; border-radius: 6px; }
+  .mono { width: 24px; height: 24px; border-radius: 50%; background: #c9ecda; }
+  svg { display: block; width: 100%; height: 100%; }
+  .phone-field { display: grid; place-items: center; padding-block: 16px 14px; }
+  .phone { position: relative; display: grid; place-items: center; width: 168px; height: 311px; overflow: hidden; border: 5px solid #1b1e1e; border-radius: 23px; background: var(--splash); outline: 1px solid #67675f; box-shadow: 0 4px 6px #171c1a19; color: var(--system); }
+  .status { display: flex; justify-content: space-between; position: absolute; left: 9px; right: 10px; top: 7px; line-height: 10px; height: 10px; font-weight: 700; font-size: 8px; opacity: .85; }
+  .status svg { width: 25px; }
+  .camera { position: absolute; border-radius: 50%; background: #090a0a; width: 5px; height: 5px; top: 5px; left: calc(50% - 2.5px); }
+  .gesture { position: absolute; border-radius: 6px; background: currentColor; height: 2px; width: 32%; bottom: 5px; left: 34%; opacity: .7; }
+  .splash-mark { width: 126.4px; height: 126.4px; }
+  .palette { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 27px; white-space: nowrap; color: #46534b; font-size: 11px; }
+  .palette code { color: #25312a; font-size: 11px; }
+  .swatch { display: block; width: 11px; height: 11px; border: 1px solid #36413725; border-radius: 3px; }
+  .swatch:nth-child(3) { margin-left: 6px; }
+  @media (max-width: 1130px) { section { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+  @media (max-width: 560px) { main { padding: 25px 18px; } section { grid-template-columns: 1fr; } header { display: block; } .spec { text-align: left; margin-top: 10px; } .caption { min-height: auto; } }
+</style>
+<main>
+  <header>
+    <div><p class="topline">AVToolbox / Visual identity</p><h1>Icon &amp; splash concepts</h1></div>
+    <p class="spec">Launcher masks on top<br>Android startup screens below</p>
+  </header>
+  <section aria-label="Four paired concepts">
+
+    <article class="card" style="--launcher:#231B36;--splash:#14121D;--system:#FCF8F4">
+      <p class="category">STUDIO</p>
+      <h2>Signal Peel</h2>
+      <p class="caption">A play wedge opens into an audio signal. Plum, lilac, and lime pair with the current app.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M32 33 L59 49 L51 54 L59 59 L32 75 Q27 78 27 72 V36 Q27 30 32 33 Z M35 44 V64 L51 54 Z" fill="#E0FA76" fill-rule="evenodd"/><path d="M66 49 V59 M75 40 V68 M84 45 V63" fill="none" stroke="#CAB9FF" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M32 33 L59 49 L51 54 L59 59 L32 75 Q27 78 27 72 V36 Q27 30 32 33 Z M35 44 V64 L51 54 Z" fill="#E0FA76" fill-rule="evenodd"/><path d="M66 49 V59 M75 40 V68 M84 45 V63" fill="none" stroke="#CAB9FF" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M32 33 L59 49 L51 54 L59 59 L32 75 Q27 78 27 72 V36 Q27 30 32 33 Z M35 44 V64 L51 54 Z" fill="#E0FA76" fill-rule="evenodd"/><path d="M66 49 V59 M75 40 V68 M84 45 V63" fill="none" stroke="#CAB9FF" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M32 33 L59 49 L51 54 L59 59 L32 75 Q27 78 27 72 V36 Q27 30 32 33 Z M35 44 V64 L51 54 Z" fill="#203A34" fill-rule="evenodd"/><path d="M66 49 V59 M75 40 V68 M84 45 V63" fill="none" stroke="#203A34" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Signal Peel native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M32 33 L59 49 L51 54 L59 59 L32 75 Q27 78 27 72 V36 Q27 30 32 33 Z M35 44 V64 L51 54 Z" fill="#E0FA76" fill-rule="evenodd"/><path d="M66 49 V59 M75 40 V68 M84 45 V63" fill="none" stroke="#CAB9FF" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#231B36"></span>
+        <span>Icon <code>#231B36</code></span>
+        <span class="swatch" style="background:#14121D"></span>
+        <span>Splash <code>#14121D</code></span>
+      </div>
+    </article>
+
+    <article class="card" style="--launcher:#48251D;--splash:#241511;--system:#FCF8F4">
+      <p class="category">CINEMA</p>
+      <h2>Film Cut</h2>
+      <p class="caption">A perforated frame sits over two separated audio strips. Warm tones recall a screening room.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M34 29 H74 Q79 29 79 34 V57 Q79 62 74 62 H34 Q29 62 29 57 V34 Q29 29 34 29 Z M35 35 H42 V42 H35 Z M35 49 H42 V56 H35 Z M50 37 L66 45.5 L50 54 Z" fill="#FFE0B0" fill-rule="evenodd"/><path d="M34 70 H74 M46 80 H65" fill="none" stroke="#FFA16D" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M34 29 H74 Q79 29 79 34 V57 Q79 62 74 62 H34 Q29 62 29 57 V34 Q29 29 34 29 Z M35 35 H42 V42 H35 Z M35 49 H42 V56 H35 Z M50 37 L66 45.5 L50 54 Z" fill="#FFE0B0" fill-rule="evenodd"/><path d="M34 70 H74 M46 80 H65" fill="none" stroke="#FFA16D" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M34 29 H74 Q79 29 79 34 V57 Q79 62 74 62 H34 Q29 62 29 57 V34 Q29 29 34 29 Z M35 35 H42 V42 H35 Z M35 49 H42 V56 H35 Z M50 37 L66 45.5 L50 54 Z" fill="#FFE0B0" fill-rule="evenodd"/><path d="M34 70 H74 M46 80 H65" fill="none" stroke="#FFA16D" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M34 29 H74 Q79 29 79 34 V57 Q79 62 74 62 H34 Q29 62 29 57 V34 Q29 29 34 29 Z M35 35 H42 V42 H35 Z M35 49 H42 V56 H35 Z M50 37 L66 45.5 L50 54 Z" fill="#203A34" fill-rule="evenodd"/><path d="M34 70 H74 M46 80 H65" fill="none" stroke="#203A34" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Film Cut native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(1.0) translate(-54 -54)"><path d="M34 29 H74 Q79 29 79 34 V57 Q79 62 74 62 H34 Q29 62 29 57 V34 Q29 29 34 29 Z M35 35 H42 V42 H35 Z M35 49 H42 V56 H35 Z M50 37 L66 45.5 L50 54 Z" fill="#FFE0B0" fill-rule="evenodd"/><path d="M34 70 H74 M46 80 H65" fill="none" stroke="#FFA16D" stroke-width="5.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#48251D"></span>
+        <span>Icon <code>#48251D</code></span>
+        <span class="swatch" style="background:#241511"></span>
+        <span>Splash <code>#241511</code></span>
+      </div>
+    </article>
+
+    <article class="card" style="--launcher:#273FAD;--splash:#111A36;--system:#FCF8F4">
+      <p class="category">INSTRUMENT</p>
+      <h2>Switchboard</h2>
+      <p class="caption">One input splits into two audio outputs. Cobalt and ice blue give it the feel of studio hardware.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.97) translate(-54 -54)"><path d="M29 54 H45 C55 54 56 45 63 39 Q67 35 74 35 H80" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M45 54 C55 54 56 63 63 69 Q67 73 74 73 H80" fill="none" stroke="#A5E8FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 49 V59" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.97) translate(-54 -54)"><path d="M29 54 H45 C55 54 56 45 63 39 Q67 35 74 35 H80" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M45 54 C55 54 56 63 63 69 Q67 73 74 73 H80" fill="none" stroke="#A5E8FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 49 V59" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.97) translate(-54 -54)"><path d="M29 54 H45 C55 54 56 45 63 39 Q67 35 74 35 H80" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M45 54 C55 54 56 63 63 69 Q67 73 74 73 H80" fill="none" stroke="#A5E8FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 49 V59" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.97) translate(-54 -54)"><path d="M29 54 H45 C55 54 56 45 63 39 Q67 35 74 35 H80" fill="none" stroke="#203A34" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M45 54 C55 54 56 63 63 69 Q67 73 74 73 H80" fill="none" stroke="#203A34" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 49 V59" fill="none" stroke="#203A34" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Switchboard native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(0.97) translate(-54 -54)"><path d="M29 54 H45 C55 54 56 45 63 39 Q67 35 74 35 H80" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M45 54 C55 54 56 63 63 69 Q67 73 74 73 H80" fill="none" stroke="#A5E8FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/><path d="M29 49 V59" fill="none" stroke="#F6F9FF" stroke-width="7.0" stroke-linecap="round" stroke-linejoin="round"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#273FAD"></span>
+        <span>Icon <code>#273FAD</code></span>
+        <span class="swatch" style="background:#111A36"></span>
+        <span>Splash <code>#111A36</code></span>
+      </div>
+    </article>
+
+    <article class="card" style="--launcher:#EBD9B8;--splash:#FFF3DD;--system:#2A2118">
+      <p class="category">ANALOG</p>
+      <h2>Mono Press</h2>
+      <p class="caption">A record with a play symbol at its center. Parchment and deep teal lend it a print-like finish.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.94) translate(-54 -54)"><path d="M73 30 A29 29 0 1 0 81 43 L72 48 A19 19 0 1 1 67 39 Z" fill="#173333"/><path d="M50 43 Q48 42 48 44 V64 Q48 66 50 65 L66 56 Q69 54 66 52 Z" fill="#173333"/><path d="M73.5 36 L75.5 33 Q78.5 29 82.5 32 Q86.5 35 83.5 39 L81.5 42 Q78.5 46 74.5 43 Q70.5 40 73.5 36 Z" fill="#A63525"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.94) translate(-54 -54)"><path d="M73 30 A29 29 0 1 0 81 43 L72 48 A19 19 0 1 1 67 39 Z" fill="#173333"/><path d="M50 43 Q48 42 48 44 V64 Q48 66 50 65 L66 56 Q69 54 66 52 Z" fill="#173333"/><path d="M73.5 36 L75.5 33 Q78.5 29 82.5 32 Q86.5 35 83.5 39 L81.5 42 Q78.5 46 74.5 43 Q70.5 40 73.5 36 Z" fill="#A63525"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.94) translate(-54 -54)"><path d="M73 30 A29 29 0 1 0 81 43 L72 48 A19 19 0 1 1 67 39 Z" fill="#173333"/><path d="M50 43 Q48 42 48 44 V64 Q48 66 50 65 L66 56 Q69 54 66 52 Z" fill="#173333"/><path d="M73.5 36 L75.5 33 Q78.5 29 82.5 32 Q86.5 35 83.5 39 L81.5 42 Q78.5 46 74.5 43 Q70.5 40 73.5 36 Z" fill="#A63525"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.94) translate(-54 -54)"><path d="M73 30 A29 29 0 1 0 81 43 L72 48 A19 19 0 1 1 67 39 Z" fill="#203A34"/><path d="M50 43 Q48 42 48 44 V64 Q48 66 50 65 L66 56 Q69 54 66 52 Z" fill="#203A34"/><path d="M73.5 36 L75.5 33 Q78.5 29 82.5 32 Q86.5 35 83.5 39 L81.5 42 Q78.5 46 74.5 43 Q70.5 40 73.5 36 Z" fill="#203A34"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Mono Press native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(0.94) translate(-54 -54)"><path d="M73 30 A29 29 0 1 0 81 43 L72 48 A19 19 0 1 1 67 39 Z" fill="#173333"/><path d="M50 43 Q48 42 48 44 V64 Q48 66 50 65 L66 56 Q69 54 66 52 Z" fill="#173333"/><path d="M73.5 36 L75.5 33 Q78.5 29 82.5 32 Q86.5 35 83.5 39 L81.5 42 Q78.5 46 74.5 43 Q70.5 40 73.5 36 Z" fill="#A63525"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#EBD9B8"></span>
+        <span>Icon <code>#EBD9B8</code></span>
+        <span class="swatch" style="background:#FFF3DD"></span>
+        <span>Splash <code>#FFF3DD</code></span>
+      </div>
+    </article>
+    </section></main></html>

@@ -1,0 +1,13 @@
+﻿<resources>
+    <style name="Theme.AVToolbox.Base" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/avtoolbox_channel_splash_background</item>
+        <item name="android:colorAccent">#E0FA76</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:statusBarColor">@color/avtoolbox_channel_splash_background</item>
+        <item name="android:navigationBarColor">@color/avtoolbox_channel_splash_background</item>
+    </style>
+
+    <style name="Theme.AVToolbox" parent="Theme.AVToolbox.Base">
+        <item name="android:windowBackground">@drawable/avtoolbox_launch_background</item>
+    </style>
+</resources>

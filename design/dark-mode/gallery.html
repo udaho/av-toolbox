@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AVToolbox icon and splash</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #100e17; color: #f6f1fa; font: 16px/1.5 "Segoe UI", system-ui, sans-serif; }
+    main { max-width: 1120px; margin: auto; padding: 46px 48px 34px; }
+    header { display: flex; align-items: end; justify-content: space-between; gap: 24px; border-bottom: 1px solid #332b43; padding-bottom: 24px; margin-bottom: 22px; }
+    h1, h2, p { margin: 0; }
+    h1 { font-size: clamp(40px, 5vw, 70px); font-weight: 680; line-height: 1.03; letter-spacing: -.062em; }
+    header p { color: #bdb3cc; margin-top: 10px; }
+    header .app { display: block; font-size: 15px; color: #e0fa76; font-weight: 650; letter-spacing: .02em; margin-bottom: 11px; }
+    .background { font: 13px/1.4 Consolas, monospace; letter-spacing: .02em; color: #cbbafa; white-space: nowrap; margin-bottom: 3px; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+    article { min-width: 0; border: 1px solid #3b324d; border-radius: 24px; overflow: hidden; background: #191623; }
+    article.current { border-color: #625769; }
+    .copy { padding: 18px 21px 16px; }
+    .name { display: flex; align-items: center; gap: 9px; justify-content: space-between; }
+    h2 { font-size: 29px; font-weight: 650; line-height: 1.13; letter-spacing: -.05em; }
+    .build { font-size: 12px; color: #e0fa76; font-weight: 600; }
+    .copy p { margin-top: 7px; color: #bdb3cc; font-size: 14px; }
+    .art { display: flex; min-height: 393px; align-items: center; justify-content: center; gap: clamp(15px, 2.2vw, 32px); padding: 23px 16px; background: radial-gradient(ellipse at 35% 46%, #241e31, #17141f 70%); border-top: 1px solid #332b43; }
+    figure { margin: 0; }
+    .tiles { display: grid; column-gap: 11px; row-gap: 16px; grid-template-columns: 1fr 1fr; justify-items: center; align-items: center; }
+    .launcher { width: clamp(85px, 8.4vw, 120px); aspect-ratio: 1; border-radius: 26%; object-fit: cover; grid-column: 1 / -1; box-shadow: 0 8px 20px #0b0913aa, 0 0 0 1px #eee9fc18; }
+    .round { width: 39px; height: 39px; border-radius: 50%; box-shadow: 0 0 0 1px #eee9fc18; }
+    .small { width: 29px; height: 29px; border-radius: 26%; box-shadow: 0 0 0 1px #eee9fc18; }
+    .device { width: clamp(106px, 12vw, 168px); aspect-ratio: 1 / 2.04; border-radius: 26px; overflow: hidden; border: 4px solid #3a3249; position: relative; background: #14121d; box-shadow: 0 14px 26px #090710a0; }
+    .device img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    .camera { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: 6px; height: 6px; border-radius: 100%; background: #08070c; outline: 1px solid #d1c8e717; }
+    .gesture { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); width: 36%; height: 2px; border-radius: 8px; background: #e5def2a0; }
+    figcaption { text-align: center; margin-top: 13px; font-size: 12px; color: #bdb3cc; }
+    .download { display: flex; gap: 16px; justify-content: center; padding: 12px 12px 14px; border-top: 1px solid #332b43; }
+    a { color: #d8cafa; font-size: 13px; text-underline-offset: 4px; text-decoration-color: #9687b3; }
+    a:focus-visible { outline: 2px solid #e0fa76; outline-offset: 5px; }
+    @media (max-width: 950px) { main { padding: 28px 22px; } .grid { grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); } .art { min-height: 320px; } }
+    @media (max-width: 580px) { header { display: block; } .background { display: block; margin-top: 10px; } .device { width: 138px; } .art { gap: 35px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <span class="app">AVToolbox</span>
+        <h1>Channel icon and splash</h1>
+      </div>
+      <span class="background">Splash · #14121D</span>
+    </header>
+    <section class="grid" aria-label="Launcher icon and splash comparisons">
+      <article class="current">
+        <div class="copy"><div class="name"><h2>Nut</h2><span class="build">In the 0.1.2 build</span></div><p>A center dot defines the bolt hole.</p></div>
+        <div class="art">
+          <figure><div class="tiles"><img class="launcher" src="alternatives/channel/launcher.png" alt="Channel on the launcher"><img class="round" src="alternatives/channel/launcher.png" alt=""><img class="small" src="alternatives/channel/launcher.png" alt=""></div><figcaption>Launcher</figcaption></figure>
+          <figure><div class="device"><img src="alternatives/channel/splash.png" alt="Channel on the dark startup screen"><span class="camera"></span><span class="gesture"></span></div><figcaption>Startup</figcaption></figure>
+        </div>
+        <div class="download"><a href="alternatives/channel/launcher.png">Launcher PNG</a><a href="alternatives/channel/splash.png">Splash PNG</a></div>
+      </article>
+      <article>
+        <div class="copy"><div class="name"><h2>Gear</h2><span class="build">Candidate</span></div><p>Gear teeth shape the center of the diagonal gap.</p></div>
+        <div class="art">
+          <figure><div class="tiles"><img class="launcher" src="gear/launcher.png" alt="Channel with a gear cutout on the launcher"><img class="round" src="gear/launcher.png" alt=""><img class="small" src="gear/launcher.png" alt=""></div><figcaption>Launcher</figcaption></figure>
+          <figure><div class="device"><img src="gear/splash.png" alt="Channel with a gear cutout on the dark startup screen"><span class="camera"></span><span class="gesture"></span></div><figcaption>Startup</figcaption></figure>
+        </div>
+        <div class="download"><a href="gear/launcher.png">Launcher PNG</a><a href="gear/splash.png">Splash PNG</a></div>
+      </article>
+    </section>
+  </main>
+</body>
+</html>

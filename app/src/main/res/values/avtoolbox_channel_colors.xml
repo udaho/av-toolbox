@@ -1,0 +1,13 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <color name="avtoolbox_channel_launcher_background">#211D30</color>
+    <color name="avtoolbox_channel_splash_background">#14121D</color>
+    <color name="avtoolbox_channel_mark">#DCD4F9</color>
+    <string name="avtoolbox_channel_outline" translatable="false">
+        M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39
+        L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z
+        M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61
+        L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z
+        M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z
+    </string>
+</resources>

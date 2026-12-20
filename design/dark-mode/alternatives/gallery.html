@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AVToolbox icon and splash concepts</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; color: #1c211f; background: #efede7; font-family: "Segoe UI Variable", "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 900px; margin: auto; padding: 49px 42px 39px; }
+  header { display: flex; justify-content: space-between; align-items: end; padding-bottom: 25px; border-bottom: 1px solid #c6c9bd; margin-bottom: 22px; gap: 25px; }
+  .topline, .category, .spec { font-family: Consolas, ui-monospace, monospace; text-transform: uppercase; letter-spacing: .095em; font-size: 13px; font-weight: 600; }
+  .topline { color: #49544b; margin: 0 0 8px; text-transform: none; }
+  h1 { font-size: clamp(30px, 4.4vw, 64px); font-weight: 660; letter-spacing: -.068em; line-height: .99; margin: 0; }
+  .spec { color: #56605a; text-align: right; line-height: 1.6; margin: 0 0 1px; }
+  section { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 17px; }
+  .card { background: #fffefa; border: 1px solid #d2d3c7; border-radius: 19px; padding: 21px; min-width: 0; }
+  .category { color: #59635b; margin: 0 0 5px; font-size: 11px; }
+  h2 { margin: 0 0 5px; font-size: 34px; font-weight: 650; letter-spacing: -.068em; line-height: 1.1; }
+  .caption { color: #4a554e; font-size: 14px; font-weight: 470; line-height: 1.4; margin: 0 0 12px; min-height: 59px; }
+  .icon-field { height: 151px; padding: 0 2px; display: flex; align-items: center; justify-content: center; gap: 19px; border-block: 1px solid #e6e6db; }
+  .primary, .circle, .compact, .mono { display: grid; place-items: center; background: var(--launcher); }
+  .primary { width: 115px; height: 115px; border-radius: 28px; box-shadow: 0 7px 13px #272e2b22; }
+  .mask-tests { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 6px; align-items: center; justify-items: center; }
+  .circle { width: 50px; height: 50px; border-radius: 50%; grid-column: 1 / -1; }
+  .compact { width: 24px; height: 24px; border-radius: 6px; }
+  .mono { width: 24px; height: 24px; border-radius: 50%; background: #c9ecda; }
+  svg { display: block; width: 100%; height: 100%; }
+  .phone-field { display: grid; place-items: center; padding-block: 16px 14px; }
+  .phone { position: relative; display: grid; place-items: center; width: 168px; height: 311px; overflow: hidden; border: 5px solid #1b1e1e; border-radius: 23px; background: var(--splash); outline: 1px solid #67675f; box-shadow: 0 4px 6px #171c1a19; color: var(--system); }
+  .status { display: flex; justify-content: space-between; position: absolute; left: 9px; right: 10px; top: 7px; line-height: 10px; height: 10px; font-weight: 700; font-size: 8px; opacity: .85; }
+  .status svg { width: 25px; }
+  .camera { position: absolute; border-radius: 50%; background: #090a0a; width: 5px; height: 5px; top: 5px; left: calc(50% - 2.5px); }
+  .gesture { position: absolute; border-radius: 6px; background: currentColor; height: 2px; width: 32%; bottom: 5px; left: 34%; opacity: .7; }
+  .splash-mark { width: 79px; height: 79px; }
+  .palette { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 27px; white-space: nowrap; color: #46534b; font-size: 11px; }
+  .palette code { color: #25312a; font-size: 11px; }
+  .swatch { display: block; width: 11px; height: 11px; border: 1px solid #36413725; border-radius: 3px; }
+  .swatch:nth-child(3) { margin-left: 6px; }
+  @media (max-width: 1130px) { section { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+  @media (max-width: 560px) { main { padding: 25px 18px; } section { grid-template-columns: 1fr; } header { display: block; } .spec { text-align: left; margin-top: 10px; } .caption { min-height: auto; } }
+</style>
+<main>
+  <header>
+    <div><p class="topline">AVToolbox / Visual identity</p><h1>Dark-mode alternatives</h1></div>
+    <p class="spec">Launcher masks on top<br>Android startup screens below</p>
+  </header>
+  <section aria-label="Two dark-mode alternatives">
+
+    <article class="card" style="--launcher:#1E1B2A;--splash:#14121D;--system:#FCF8F4">
+      <p class="category">MONOGRAM</p>
+      <h2>Facet</h2>
+      <p class="caption">A shared diagonal joins A and V. A thin chartreuse crossbar carries the app’s accent color.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.89) translate(-54 -54)"><path d="M25 73 L43.3 35.8 Q44.5 33 47.3 33 Q49.8 33 51.3 35.8 L66.3 66 L80.4 34 H88 L70.3 74 Q69 77 66.1 77 Q63.6 77 62.1 74 L47.1 43.2 L32.9 73 Z" fill="#EEE9FC"/><path d="M37.3 57 H55.5 L58.2 63 H34.4 Z" fill="#E0FA76"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.89) translate(-54 -54)"><path d="M25 73 L43.3 35.8 Q44.5 33 47.3 33 Q49.8 33 51.3 35.8 L66.3 66 L80.4 34 H88 L70.3 74 Q69 77 66.1 77 Q63.6 77 62.1 74 L47.1 43.2 L32.9 73 Z" fill="#EEE9FC"/><path d="M37.3 57 H55.5 L58.2 63 H34.4 Z" fill="#E0FA76"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.89) translate(-54 -54)"><path d="M25 73 L43.3 35.8 Q44.5 33 47.3 33 Q49.8 33 51.3 35.8 L66.3 66 L80.4 34 H88 L70.3 74 Q69 77 66.1 77 Q63.6 77 62.1 74 L47.1 43.2 L32.9 73 Z" fill="#EEE9FC"/><path d="M37.3 57 H55.5 L58.2 63 H34.4 Z" fill="#E0FA76"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.89) translate(-54 -54)"><path d="M25 73 L43.3 35.8 Q44.5 33 47.3 33 Q49.8 33 51.3 35.8 L66.3 66 L80.4 34 H88 L70.3 74 Q69 77 66.1 77 Q63.6 77 62.1 74 L47.1 43.2 L32.9 73 Z" fill="#203A34"/><path d="M37.3 57 H55.5 L58.2 63 H34.4 Z" fill="#203A34"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Facet native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(0.89) translate(-54 -54)"><path d="M25 73 L43.3 35.8 Q44.5 33 47.3 33 Q49.8 33 51.3 35.8 L66.3 66 L80.4 34 H88 L70.3 74 Q69 77 66.1 77 Q63.6 77 62.1 74 L47.1 43.2 L32.9 73 Z" fill="#EEE9FC"/><path d="M37.3 57 H55.5 L58.2 63 H34.4 Z" fill="#E0FA76"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#1E1B2A"></span>
+        <span>Icon <code>#1E1B2A</code></span>
+        <span class="swatch" style="background:#14121D"></span>
+        <span>Splash <code>#14121D</code></span>
+      </div>
+    </article>
+
+    <article class="card" style="--launcher:#211D30;--splash:#14121D;--system:#FCF8F4">
+      <p class="category">NEGATIVE SPACE</p>
+      <h2>Channel</h2>
+      <p class="caption">A center dot defines the bolt hole.</p>
+      <div class="icon-field">
+        <div class="primary"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.95) translate(-54 -54)"><path d="M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39 L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61 L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z" fill="#DCD4F9"/></g></svg></div>
+        <div class="mask-tests">
+          <div class="circle"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.95) translate(-54 -54)"><path d="M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39 L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61 L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z" fill="#DCD4F9"/></g></svg></div>
+          <div class="compact"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.95) translate(-54 -54)"><path d="M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39 L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61 L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z" fill="#DCD4F9"/></g></svg></div>
+          <div class="mono" aria-label="Android themed icon"><svg viewBox="18 18 72 72" aria-hidden="true"><g transform="translate(54 54) scale(0.95) translate(-54 -54)"><path d="M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39 L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61 L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z" fill="#203A34"/></g></svg></div>
+        </div>
+      </div>
+      <div class="phone-field">
+        <div class="phone" aria-label="Channel native Android splash screen concept">
+          <div class="status"><span>9:41</span><svg viewBox="0 0 29 10" aria-hidden="true"><path fill="currentColor" d="M0 8h2V6H0zm3 0h2V4H3zm3 0h2V2H6zM11 2q4-3 8 0l-4 6zm11 0h6v6h-6zm6.5 2h.5v2h-.5z"/></svg></div>
+          <div class="camera"></div>
+          <div class="splash-mark"><svg viewBox="0 0 108 108" aria-hidden="true"><g transform="translate(54 54) scale(0.95) translate(-54 -54)"><path d="M27 46 C27 36 35 28 45 28 H79 V34 C79 40 74 45 68 45 H64.39 L54 39 L41.01 46.5 V54.55 Q41.01 56 39.56 56 H27 Z M81 62 C81 72 73 80 63 80 H29 V74 C29 68 34 63 40 63 H43.61 L54 69 L66.99 61.5 V53.45 Q66.99 52 68.44 52 H81 Z M59.2 54 A5.2 5.2 0 1 1 48.8 54 A5.2 5.2 0 1 1 59.2 54 Z" fill="#DCD4F9"/></g></svg></div>
+          <div class="gesture"></div>
+        </div>
+      </div>
+      <div class="palette">
+        <span class="swatch" style="background:#211D30"></span>
+        <span>Icon <code>#211D30</code></span>
+        <span class="swatch" style="background:#14121D"></span>
+        <span>Splash <code>#14121D</code></span>
+      </div>
+    </article>
+    </section></main></html>
