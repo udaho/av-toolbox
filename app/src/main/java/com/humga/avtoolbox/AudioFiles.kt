@@ -155,9 +155,13 @@ internal class AudioFiles(private val context: Context) {
     private val resolver = context.contentResolver
     private val access = MediaAccess(context)
 
-    fun inspect(uri: Uri, expectVideo: Boolean = true): SourceVideo {
+    fun inspect(uri: Uri, expectVideo: Boolean = true, includeStreamHashes: Boolean = false): SourceVideo {
         val name = access.displayName(uri) ?: "Selected media"
-        val info = probeMedia(access.inputParameter(uri), name)
+        val info = probeMedia(access.inputParameter(uri), name, includeStreamHashes)
+        return describe(uri, name, info, expectVideo)
+    }
+
+    fun describe(uri: Uri, name: String, info: MediaInformation, expectVideo: Boolean): SourceVideo {
         val streams = info.streams.orEmpty()
         val hasVideo = streams.any { it.type == "video" && !it.isAttachedPicture }
         if (expectVideo && !hasVideo) throw IOException("The selected file has no video stream: $name")

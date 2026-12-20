@@ -35,7 +35,7 @@ The Android package is `com.humga.avtoolbox`. The app supports Android 7.0 and n
 
 ## Versioning
 
-The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Update the displayed version and increment the version code for the next distributable build. The current version is 0.1.6 with version code 7. **Settings → About** shows the installed version and the UTC timestamp recorded when the package was built. [App build configuration](app/build.gradle.kts)
+The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Keep both values unchanged for routine changes. Update them together when a release version is explicitly chosen. The current version is 0.1.7 with version code 8. **Settings → About** shows the installed version and the UTC timestamp recorded when the package was built. [App build configuration](app/build.gradle.kts)
 
 [↑ Top](#top)
 
@@ -58,7 +58,9 @@ Tap **MediaInfo** on an open file to inspect its container, duration, streams, c
 
 - Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Add more cuts as needed. Each selected audio track uses the same kept ranges when exporting audio from video.
 - Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, or WAV.
-- Use **Append files** to join two or more audio files or two or more video files. Reorder the list before saving. Audio uses the first audio stream in each input. Video saves to MP4 using each input’s primary video. Audio tracks are matched by order, with silence where a clip has no matching track.
+- Use **Append files** to join two or more audio or video files in the order shown. Append copies encoded streams when their parameters match and the selected output supports them. If stream copy is incompatible or fails validation, AVToolbox re-encodes the join and shows the method used in the result.
+- Audio append uses the first audio stream of each input. Video append writes MP4 or Matroska and uses each input’s primary video. It matches audio tracks by order and inserts silence for missing tracks during re-encoding.
+- Open **Encoding options** to set the fallback codecs, bitrates, video resolution and frame rate, and audio sample rate and channel layout. H.264 and H.265 encoding depend on the device. Vorbis uses a quality level.
 
 [↑ Top](#top)
 

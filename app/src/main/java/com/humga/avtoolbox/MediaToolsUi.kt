@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -18,9 +19,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,20 +33,38 @@ import com.arthenica.ffmpegkit.StreamInformation
 
 @Composable
 internal fun AudioFormatPicker(selected: AudioFormat, enabled: Boolean, change: (AudioFormat) -> Unit) {
+    MediaOption("Output format", selected, AudioFormat.entries, AudioFormat::label, enabled,
+        Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), change)
+}
+
+@Composable
+private fun <T> MediaOption(
+    title: String,
+    selected: T,
+    choices: List<T>,
+    label: (T) -> String,
+    enabled: Boolean,
+    modifier: Modifier = Modifier.fillMaxWidth(),
+    change: (T) -> Unit,
+) {
     var expanded by remember { mutableStateOf(false) }
-    Row(Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text("Output format", Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.labelLarge)
+    Row(modifier.heightIn(min = 47.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.labelLarge)
         Box {
-            TextButton(enabled = enabled, onClick = { expanded = true }) {
-                Text(selected.label)
-                Glyph(Mark.CHEVRON, Lime, 17.dp)
+            if (choices.size == 1) {
+                Text(label(choices.single()), Modifier.padding(horizontal = 12.dp), color = Muted)
+            } else {
+                TextButton(enabled = enabled, onClick = { expanded = true }) {
+                    Text(label(selected))
+                    Glyph(Mark.CHEVRON, Lime, 17.dp)
+                }
             }
             DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                AudioFormat.entries.forEach { format ->
-                    DropdownMenuItem(text = { Text(format.label) }, onClick = {
-                        change(format)
+                choices.forEach { choice ->
+                    DropdownMenuItem(text = { Text(label(choice)) }, onClick = {
+                        change(choice)
                         expanded = false
-                    }, trailingIcon = { if (format == selected) Glyph(Mark.CHECK, Lime, 17.dp) })
+                    }, trailingIcon = { if (choice == selected) Glyph(Mark.CHECK, Lime, 17.dp) })
                 }
             }
         }
@@ -59,12 +80,27 @@ internal fun AppendScreen(
     share: (List<AudioOutput>) -> Unit,
 ) {
     val state = model.state
+    val scroll = rememberScrollState()
+    LaunchedEffect(state.output, state.error) {
+        if (state.output != null || state.error != null) scroll.scrollTo(0)
+    }
     Column {
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             state.error?.let { ErrorCard(it, model::clearError) }
+            state.output?.let { output ->
+                Column(Modifier.fillMaxWidth().card().padding(12.dp)) {
+                    Text(output.name, color = Paper, style = MaterialTheme.typography.titleMedium)
+                    state.method?.let { Text(it.resultLabel, color = Lime, style = MaterialTheme.typography.labelMedium) }
+                    if (!output.modifiedPreserved) Text("The provider couldn’t preserve the modified date.", color = Muted)
+                    Row {
+                        TextButton(onClick = { open(output) }) { Text("Open") }
+                        TextButton(onClick = { share(listOf(output)) }) { Text("Share") }
+                    }
+                }
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppendKind.entries.forEach { kind ->
                     FilterChip(selected = state.kind == kind, enabled = !state.busy && state.items.isEmpty(),
@@ -89,27 +125,14 @@ internal fun AppendScreen(
                     }
                 }
             }
-            if (state.kind == AppendKind.AUDIO) AudioFormatPicker(state.format, !state.busy, model::selectFormat)
-            if (state.kind == AppendKind.VIDEO && state.items.isNotEmpty()) {
-                Text("Saves to MP4. Audio tracks are matched by track order.", color = Muted,
-                    style = MaterialTheme.typography.bodySmall)
-            }
-            state.output?.let { output ->
-                Column(Modifier.fillMaxWidth().card().padding(12.dp)) {
-                    Text(output.name, color = Paper, style = MaterialTheme.typography.titleMedium)
-                    if (!output.modifiedPreserved) Text("The provider couldn’t preserve the modified date.", color = Muted)
-                    Row {
-                        TextButton(onClick = { open(output) }) { Text("Open") }
-                        TextButton(onClick = { share(listOf(output)) }) { Text("Share") }
-                    }
-                }
-            }
+            AppendOutputOptions(model, state)
         }
         HorizontalDivider(color = Line)
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
             if (state.running) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (state.cancelling) "Cancelling…" else "Appending…", Modifier.weight(1f), color = Paper)
+                    val label = if (state.cancelling) "Cancelling…" else state.method?.progressLabel ?: "Preparing…"
+                    Text(label, Modifier.weight(1f), color = Paper)
                     TextButton(enabled = !state.cancelling, onClick = model::cancel) { Text("Cancel") }
                 }
                 val fraction = state.progress
@@ -118,6 +141,80 @@ internal fun AppendScreen(
             } else {
                 StudioButton("Append and save as", Mark.DOWNLOAD, enabled = state.items.size >= 2 && !state.busy,
                     onClick = { model.destination()?.let(chooseDestination) })
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
+    val video = state.kind == AppendKind.VIDEO
+    val enabled = !state.busy
+    val encoding = state.encoding
+    val canCopy = remember(state.items, state.kind, state.format, state.videoFormat) { appendCopyStreams(state) != null }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    if (video) {
+        MediaOption("Output container", state.videoFormat, AppendVideoFormat.entries, AppendVideoFormat::label,
+            enabled, Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), model::selectVideoFormat)
+    } else {
+        AudioFormatPicker(state.format, enabled, model::selectFormat)
+    }
+    Column(Modifier.fillMaxWidth().card().padding(horizontal = 12.dp, vertical = 6.dp)) {
+        if (state.items.size >= 2) {
+            Text(
+                if (canCopy) "Stream copy available" else "Re-encoding needed",
+                Modifier.padding(top = 6.dp),
+                color = if (canCopy) Lime else Lilac,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Encoding options", Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.titleMedium)
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide" else "Configure") }
+        }
+        if (expanded) {
+            Text("Applies when re-encoding.", color = Muted, style = MaterialTheme.typography.bodySmall)
+            if (video) {
+                val codecs = AppendVideoCodec.entries.filter { it.available(state.videoFormat, model.videoEncoders) }
+                MediaOption("Video codec", encoding.videoCodec, codecs, AppendVideoCodec::label, enabled) {
+                    model.setEncoding(encoding.copy(videoCodec = it))
+                }
+                if (encoding.videoCodec != AppendVideoCodec.FFV1) {
+                    MediaOption("Video bitrate", encoding.videoBitrate, AppendVideoBitrate.entries, AppendVideoBitrate::label, enabled) {
+                        model.setEncoding(encoding.copy(videoBitrate = it))
+                    }
+                }
+                MediaOption("Resolution", encoding.resolution, AppendResolution.entries, AppendResolution::label, enabled) {
+                    model.setEncoding(encoding.copy(resolution = it))
+                }
+                MediaOption("Frame rate", encoding.frameRate, AppendFrameRate.entries, AppendFrameRate::label, enabled) {
+                    model.setEncoding(encoding.copy(frameRate = it))
+                }
+                if (state.hasAudio) {
+                    HorizontalDivider(color = Line)
+                    val audioCodecs = AppendVideoAudio.entries.filter { it.available(state.videoFormat) }
+                    MediaOption("Audio codec", encoding.videoAudio, audioCodecs, AppendVideoAudio::label, enabled) {
+                        model.setEncoding(encoding.copy(videoAudio = it))
+                    }
+                }
+            }
+            if (state.hasAudio) {
+                if (!state.hasLosslessAudio) {
+                    val vorbis = !video && state.format == AudioFormat.VORBIS
+                    MediaOption(if (vorbis) "Vorbis quality" else "Audio bitrate",
+                        encoding.audioQuality, AudioQuality.entries,
+                        { if (vorbis) it.details(AudioFormat.VORBIS) else "${it.bitrate} kbps" }, enabled) {
+                        model.setEncoding(encoding.copy(audioQuality = it))
+                    }
+                }
+                val rate = if (state.usesOpus) AppendSampleRate.RATE_48000 else encoding.sampleRate
+                val rates = if (state.usesOpus) listOf(rate) else AppendSampleRate.entries
+                MediaOption("Sample rate", rate, rates, AppendSampleRate::label, enabled) {
+                    model.setEncoding(encoding.copy(sampleRate = it))
+                }
+                MediaOption("Channels", encoding.channels, AppendChannels.entries, AppendChannels::label, enabled) {
+                    model.setEncoding(encoding.copy(channels = it))
+                }
             }
         }
     }

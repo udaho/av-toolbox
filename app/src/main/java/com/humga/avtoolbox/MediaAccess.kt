@@ -14,6 +14,7 @@ import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFmpegSession
 import com.arthenica.ffmpegkit.FFprobeKit
 import com.arthenica.ffmpegkit.MediaInformation
+import com.arthenica.ffmpegkit.MediaInformationSession
 import com.arthenica.ffmpegkit.StreamInformation
 import java.io.IOException
 import java.io.File
@@ -124,8 +125,21 @@ internal fun ParcelFileDescriptor.setModified(millis: Long): Boolean {
     return errno == 0
 }
 
-internal fun probeMedia(input: String, name: String): MediaInformation {
-    val session = FFprobeKit.getMediaInformation(input)
+internal fun probeMedia(
+    input: String,
+    name: String,
+    includeStreamHashes: Boolean = false,
+    inputOptions: List<String> = emptyList(),
+): MediaInformation {
+    val session = if (includeStreamHashes) {
+        val args = listOf(
+            "-v", "error", "-of", "json", "-show_format", "-show_streams", "-show_chapters",
+            "-show_data_hash", "SHA256",
+        ) + inputOptions + listOf("-i", input)
+        MediaInformationSession.create(args.toTypedArray()).also { FFmpegKitConfig.getMediaInformationExecute(it, 5_000) }
+    } else {
+        FFprobeKit.getMediaInformation(input)
+    }
     return session.mediaInformation ?: throw IOException(
         "FFprobe could not read $name (code ${session.returnCode}). " +
             "${session.failStackTrace.orEmpty()} ${session.output.orEmpty()}",
