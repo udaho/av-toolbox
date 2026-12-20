@@ -54,6 +54,27 @@ internal enum class AudioQuality(val label: String, val bitrate: Int, val vorbis
     }
 }
 
+internal data class AudioEncoding(
+    val quality: AudioQuality = AudioQuality.STANDARD,
+    val sampleRate: AppendSampleRate? = null,
+    val channels: AppendChannels? = null,
+)
+
+internal fun opusSurroundArgs(channels: Int, stream: String = ""): List<String> {
+    // Mapping family 1 accepts the Vorbis speaker layouts. An equal channel count
+    // alone does not make a source layout such as 5.1(side) compatible.
+    val layout = when (channels) {
+        3 -> "3.0"
+        4 -> "quad"
+        5 -> "5.0"
+        6 -> "5.1"
+        7 -> "6.1"
+        8 -> "7.1"
+        else -> return emptyList()
+    }
+    return listOf("-mapping_family$stream", "1", "-ch_layout$stream", layout)
+}
+
 internal data class AudioTrack(
     val index: Int,
     val number: Int,
@@ -110,6 +131,14 @@ internal fun languageName(language: String?): String? {
         .takeIf { it.isNotBlank() }
 }
 
+internal fun audioTrackTitle(tags: JSONObject?): String? {
+    val title = tags?.optString("title").nonBlank()
+    if (title != null) return title
+    return tags?.optString("handler_name").nonBlank()?.takeUnless { name ->
+        name.equals("SoundHandler", ignoreCase = true) || name.equals("Core Media Audio", ignoreCase = true)
+    }
+}
+
 internal class ExportCancellation {
     @Volatile
     var requested = false
@@ -155,16 +184,16 @@ internal class AudioFiles(private val context: Context) {
     private val resolver = context.contentResolver
     private val access = MediaAccess(context)
 
-    fun inspect(uri: Uri, expectVideo: Boolean = true, includeStreamHashes: Boolean = false): SourceVideo {
-        val name = access.displayName(uri) ?: "Selected media"
+    fun inspect(uri: Uri, expectVideo: Boolean? = true, includeStreamHashes: Boolean = false): SourceVideo {
+        val name = access.displayName(uri) ?: uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "Selected media"
         val info = probeMedia(access.inputParameter(uri), name, includeStreamHashes)
         return describe(uri, name, info, expectVideo)
     }
 
-    fun describe(uri: Uri, name: String, info: MediaInformation, expectVideo: Boolean): SourceVideo {
+    fun describe(uri: Uri, name: String, info: MediaInformation, expectVideo: Boolean?): SourceVideo {
         val streams = info.streams.orEmpty()
         val hasVideo = streams.any { it.type == "video" && !it.isAttachedPicture }
-        if (expectVideo && !hasVideo) throw IOException("The selected file has no video stream: $name")
+        if (expectVideo == true && !hasVideo) throw IOException("The selected file has no video stream: $name")
         val audio = streams.filter { it.type == "audio" }.mapIndexed { number, stream ->
             val properties = stream.allProperties
             val tags = properties?.optJSONObject("tags")
@@ -178,7 +207,7 @@ internal class AudioFiles(private val context: Context) {
                 } else {
                     containerId?.toIntOrNull()
                 },
-                title = tags?.optString("title").nonBlank(),
+                title = audioTrackTitle(tags),
                 language = language,
                 codec = stream.codec.nonBlank(),
                 channels = properties?.optInt("channels")?.takeIf { it > 0 },
@@ -187,7 +216,8 @@ internal class AudioFiles(private val context: Context) {
                 tags = tags,
             )
         }
-        if (!expectVideo && (hasVideo || audio.isEmpty())) throw IOException("Choose an audio file: $name")
+        if (expectVideo == false && hasVideo) throw IOException("Choose an audio file: $name")
+        if (!hasVideo && audio.isEmpty()) throw IOException("The selected file has no audio or video stream: $name")
         val duration = info.duration.toMillis() ?: audio.mapNotNull { it.durationMillis }.maxOrNull()
         return SourceVideo(uri, name, duration, audio, info.tags, streams.filter { it.isAttachedPicture },
             info, access.modifiedMillis(uri))
@@ -205,7 +235,7 @@ internal class AudioFiles(private val context: Context) {
         source: SourceVideo,
         track: AudioTrack,
         format: AudioFormat,
-        quality: AudioQuality,
+        encoding: AudioEncoding,
         nameTemplate: String,
         folder: ExportFolder?,
         edit: TimelineEdit?,
@@ -216,7 +246,7 @@ internal class AudioFiles(private val context: Context) {
         cancellation.check()
         val temp = File.createTempFile("encoding-", ".${format.extension}", context.cacheDir)
         try {
-            renderTrack(source, track, format, quality, edit, temp, cancellation, onProgress)
+            renderTrack(source, track, format, encoding, edit, temp, cancellation, onProgress)
             val name = exportName(nameTemplate, source.name, track.number, track.language, format.extension)
             return save(temp, name, format, folder, source.modified.takeIf { preserveModified }, cancellation)
         } finally {
@@ -228,7 +258,7 @@ internal class AudioFiles(private val context: Context) {
         source: SourceVideo,
         track: AudioTrack,
         format: AudioFormat,
-        quality: AudioQuality,
+        encoding: AudioEncoding,
         edit: TimelineEdit?,
         destination: Uri,
         preserveModified: Boolean,
@@ -240,7 +270,7 @@ internal class AudioFiles(private val context: Context) {
         try {
             val staged = File.createTempFile("editing-", ".${format.extension}", context.cacheDir)
             temp = staged
-            renderTrack(source, track, format, quality, edit, staged, cancellation, onProgress)
+            renderTrack(source, track, format, encoding, edit, staged, cancellation, onProgress)
             return access.publishDocument(staged, destination, audioSaveName(source, format), format.mimeType,
                 source.modified.takeIf { preserveModified }, cancellation)
         } catch (ex: Exception) {
@@ -255,7 +285,7 @@ internal class AudioFiles(private val context: Context) {
         source: SourceVideo,
         track: AudioTrack,
         format: AudioFormat,
-        quality: AudioQuality,
+        encoding: AudioEncoding,
         edit: TimelineEdit?,
         temp: File,
         cancellation: ExportCancellation,
@@ -276,19 +306,26 @@ internal class AudioFiles(private val context: Context) {
             "-c:a", format.encoder,
         )
         addInheritedTags(args, source, track, format, cancellation)
+        val quality = encoding.quality
         if (format == AudioFormat.VORBIS) {
             args += listOf("-q:a", quality.vorbisQuality.toString())
         } else if (format == AudioFormat.MP3 || format == AudioFormat.OPUS) {
             args += listOf("-b:a", "${quality.bitrate}k")
         }
-        if (format == AudioFormat.MP3) {
-            if ((track.channels ?: 2) > 2) args += listOf("-ac", "2")
-            if ((track.sampleRate ?: 44_100) < 32_000 && quality.bitrate > 160) {
-                args += listOf("-ar", "44100")
-            }
-        } else if (format == AudioFormat.OPUS && (track.channels ?: 2) in 3..8) {
-            args += listOf("-mapping_family", "1")
+        val channels = encoding.channels?.count ?: track.channels ?: 2
+        if (format == AudioFormat.MP3 && channels > 2) {
+            args += listOf("-ac", "2")
+        } else if (encoding.channels != null) {
+            args += listOf("-ac", channels.toString())
         }
+        val sampleRate = when {
+            format == AudioFormat.OPUS -> 48_000
+            encoding.sampleRate != null -> encoding.sampleRate.hz
+            format == AudioFormat.MP3 && (track.sampleRate ?: 44_100) < 32_000 && quality.bitrate > 160 -> 44_100
+            else -> null
+        }
+        sampleRate?.let { args += listOf("-ar", it.toString()) }
+        if (format == AudioFormat.OPUS) args += opusSurroundArgs(channels)
         args += listOf("-f", format.muxer, temp.absolutePath)
         val session = runFfmpeg(args, cancellation, onProgress)
         cancellation.check()

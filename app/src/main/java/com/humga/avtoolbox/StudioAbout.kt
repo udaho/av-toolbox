@@ -39,7 +39,7 @@ private val appPoem = """
 """.trimIndent()
 
 @Composable
-internal fun StudioAbout() {
+internal fun StudioAbout(utc: Boolean, selectUtc: (Boolean) -> Unit) {
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -65,9 +65,11 @@ internal fun StudioAbout() {
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BuildDetail("Version", "${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})")
-                    BuildDetail("Built on", stringResource(R.string.build_timestamp))
+                    val millis = stringResource(R.string.build_timestamp).toLongOrNull()
+                    BuildDetail("Built on", millis?.let { displayTimestamp(it, utc) } ?: "Unavailable")
                 }
             }
+            DisplayTimeZonePicker(utc, selectUtc)
         }
         Column(
             Modifier.fillMaxWidth().card().padding(16.dp),

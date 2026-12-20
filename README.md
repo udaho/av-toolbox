@@ -35,29 +35,30 @@ The Android package is `com.humga.avtoolbox`. The app supports Android 7.0 and n
 
 ## Versioning
 
-The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Keep both values unchanged for routine changes. Update them together when a release version is explicitly chosen. The current version is 0.1.7 with version code 8. **Settings → About** shows the installed version and the UTC timestamp recorded when the package was built. [App build configuration](app/build.gradle.kts)
+The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Keep both values unchanged for routine changes. Update them together when a release version is explicitly chosen. The current version is 0.1.7 with version code 8. Tap the app icon or open **Settings → About** to see the installed version and the build timestamp. The timestamp uses local time by default, and the **UTC** toggle applies to file dates across AVToolbox. [App build configuration](app/build.gradle.kts)
 
 [↑ Top](#top)
 
 ## Preview and export
 
-1. Choose a video from Android Files.
+1. Choose a video from Android Files, or use **Open with → AVToolbox** from a file manager. **Open with** also handles common audio files.
 2. Play or scrub the video. Use **Preview audio** to switch among playable tracks.
-3. Check the tracks to export, select an output format, and tap **Export**. Each checked track produces a separate audio file.
+3. Check the tracks to export and select an output format. Under **Audio encoding**, you can set bitrate or Vorbis quality, sample rate, and channels. Tap **Export** to save each checked track as a separate file.
 4. Open a finished file, tap **Edit tags** next to its name, or share the batch from the export result.
 
 AVToolbox supports MP3 (LAME), Ogg Vorbis, and Ogg Opus. When a device lacks playback support for a source codec, tracks may still be available for export. MP3 exports mix surround sources down to stereo.
 
 Each export inherits the video's text tags and compatible embedded cover art. When the selected audio track has its own value for a tag, that value takes priority over the video-wide value.
 
-Tap **MediaInfo** on an open file to inspect its container, duration, streams, codecs, and tags. Press Back from the preview and confirm **Close this file?** to return to the file chooser.
+Tap **MediaInfo** below the filename to inspect its modified time, container, duration, streams, codecs, and tags. The modified time uses the app’s time-zone preference, which starts in local time. Tap **UTC** to switch, select text to copy part of the report, or tap **Copy all** to copy the whole report. Press Back from the preview and confirm **Close this file?** to return to the file chooser.
 
 [↑ Top](#top)
 
 ## Trim and join media
 
 - Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Add more cuts as needed. Each selected audio track uses the same kept ranges when exporting audio from video.
-- Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, or WAV.
+- After trimming or cutting a video, tap **Save edited video as** to save a new MP4 or Matroska file with the primary video and all audio tracks. Under **Video encoding**, choose the container, codec, bitrate, resolution, frame rate, and audio encoding. Edits align to video frame boundaries. You can still export selected audio tracks separately.
+- Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, or WAV. **Audio encoding** controls the conversion.
 - Use **Append files** to join two or more audio or video files in the order shown. Append copies encoded streams when their parameters match and the selected output supports them. If stream copy is incompatible or fails validation, AVToolbox re-encodes the join and shows the method used in the result.
 - Audio append uses the first audio stream of each input. Video append writes MP4 or Matroska and uses each input’s primary video. It matches audio tracks by order and inserts silence for missing tracks during re-encoding.
 - Open **Encoding options** to set the fallback codecs, bitrates, video resolution and frame rate, and audio sample rate and channel layout. H.264 and H.265 encoding depend on the device. Vorbis uses a quality level.
@@ -77,7 +78,7 @@ MP3 saves write ID3v2.4 tags and Ogg uses Vorbis comments. AVToolbox verifies th
 
 ## Settings and file access
 
-Settings remembers the default codec, quality, destination folder, and filename template. The default template `{video}_track_{track}` produces a name such as `Interview_track_01.mp3`. Templates support `{video}`, `{track}`, and `{language}`. AVToolbox adds the extension automatically.
+Settings remembers the default extraction and audio Save As formats, audio and video encoding options, destination folder, and filename template. Encoding changes on an open file apply to that file. The default settings apply when you open a file. The default template `{video}_track_{track}` produces a name such as `Interview_track_01.mp3`. Templates support `{video}`, `{track}`, and `{language}`. AVToolbox adds the extension automatically.
 
 **Preserve modified date** is on by default. Edits and exports carry over the input file’s date when the Android file provider allows it. Appending uses the first file’s date.
 

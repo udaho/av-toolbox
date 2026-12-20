@@ -2,6 +2,7 @@
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ContentResolver
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -26,6 +27,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) receiveMedia(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -43,7 +45,10 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) metadata.chooseArtwork(uri)
             }
             val audioDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                if (result.resultCode == Activity.RESULT_OK) result.data?.data?.let { model.startExport(it) }
+                model.saveEditedAudio(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
+            }
+            val videoDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+                model.saveEditedVideo(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
             }
             val appendDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
                 append.save(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
@@ -71,7 +76,10 @@ class MainActivity : ComponentActivity() {
                         launchDestination(target, onError = { append.save(null) }, launch = appendDestination::launch)
                     },
                     chooseAudioDestination = { target ->
-                        launchDestination(target, onError = {}, launch = audioDestination::launch)
+                        launchDestination(target, onError = { model.saveEditedAudio(null) }, launch = audioDestination::launch)
+                    },
+                    chooseVideoDestination = { target ->
+                        launchDestination(target, onError = { model.saveEditedVideo(null) }, launch = videoDestination::launch)
                     },
                     chooseArtwork = { coverPicker.launch(arrayOf("image/*")) },
                     chooseFolder = { export ->
@@ -88,6 +96,20 @@ class MainActivity : ComponentActivity() {
                     shareTagged = { shareMedia(listOf(it.uri), it.mimeType, "Share tagged copy") },
                 )
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveMedia(intent)
+    }
+
+    private fun receiveMedia(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val uri = intent.data ?: return
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT || uri.scheme == ContentResolver.SCHEME_FILE) {
+            model.requestExternalMedia(uri)
         }
     }
 

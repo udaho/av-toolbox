@@ -85,6 +85,7 @@ internal fun Studio(
     chooseAppendFiles: (AppendKind) -> Unit,
     chooseAppendDestination: (TagDestination) -> Unit,
     chooseAudioDestination: (TagDestination) -> Unit,
+    chooseVideoDestination: (TagDestination) -> Unit,
     chooseArtwork: () -> Unit,
     chooseFolder: (Boolean) -> Unit,
     chooseTagFile: () -> Unit,
@@ -96,11 +97,22 @@ internal fun Studio(
 ) {
     val state = model.state
     var page by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
+    var aboutFrom by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
     var pendingTagFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     var closeFile by rememberSaveable { mutableStateOf(false) }
     var mediaInfo by rememberSaveable { mutableStateOf(false) }
     val scroll = rememberScrollState()
-    val goBack = { page = if (page == StudioPage.ABOUT) StudioPage.SETTINGS else StudioPage.EXTRACT }
+    LaunchedEffect(model.externalMedia, state.busy) {
+        if (model.externalMedia != null && !state.busy) {
+            page = StudioPage.EXTRACT
+            closeFile = false
+            mediaInfo = false
+            pendingTagFile = null
+            scroll.scrollTo(0)
+            model.openExternalMedia()
+        }
+    }
+    val goBack = { page = if (page == StudioPage.ABOUT) aboutFrom else StudioPage.EXTRACT }
     val currentUri = state.source?.uri
     fun openTagEditor(uri: Uri?) {
         if (uri == null || uri == metadata.state.source?.uri) {
@@ -127,21 +139,24 @@ internal fun Studio(
                     (!metadata.state.busy || currentUri == null || currentUri == metadata.state.source?.uri),
                 openTags = { openTagEditor(currentUri) },
                 openSettings = { page = StudioPage.SETTINGS },
-                openAbout = { page = StudioPage.ABOUT },
+                openAbout = {
+                    aboutFrom = page
+                    page = StudioPage.ABOUT
+                },
                 goBack = goBack,
             )
             if (page == StudioPage.SETTINGS) {
                 StudioSettings(model, chooseFolder = { chooseFolder(false) })
             } else if (page == StudioPage.ABOUT) {
-                StudioAbout()
+                StudioAbout(state.utc, model::setUtc)
             } else if (page == StudioPage.METADATA) {
                 MetadataEditor(metadata, chooseTagFile, chooseTagDestination, chooseArtwork, openTagged, shareTagged)
             } else if (page == StudioPage.APPEND) {
                 AppendScreen(append, chooseAppendFiles, chooseAppendDestination, openOutput, shareOutputs)
             } else {
                 val source = state.source
-                LaunchedEffect(state.result, source) {
-                    if (state.result != null) {
+                LaunchedEffect(state.result, state.editedVideo, source) {
+                    if (state.result != null || state.editedVideo != null) {
                         snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
                         scroll.animateScrollTo(scroll.maxValue)
                     }
@@ -159,21 +174,31 @@ internal fun Studio(
                         state.error?.let { ErrorCard(it, model::clearError) }
                         key(source.uri) {
                             VideoPreview(source, state.busy, state.edit, model::updateEdit, model::previewDuration)
-                        }
-                        if (source.hasVideo || source.tracks.size > 1) TrackList(source, state, model::toggle, model::toggleAll)
-                        if (source.tracks.isNotEmpty()) {
-                            if (source.hasVideo) OutputOptions(state, model::setFormat, openSettings = { page = StudioPage.SETTINGS })
-                            else AudioFormatPicker(state.format, !state.busy, model::setFormat)
+                            if (state.hasVideoEdits) {
+                                EncodingCard("Video encoding") {
+                                    VideoEditEncodingFields(state.videoEncoding, model.videoEncoders,
+                                        source.tracks.isNotEmpty(), !state.busy, model::setVideoEncoding)
+                                }
+                            }
+                            if (source.hasVideo || source.tracks.size > 1) TrackList(source, state, model::toggle, model::toggleAll)
+                            if (source.tracks.isNotEmpty()) {
+                                if (source.hasVideo) OutputOptions(state, model::setFormat, openSettings = { page = StudioPage.SETTINGS })
+                                else AudioFormatPicker(state.format, !state.busy, model::setFormat)
+                                EncodingCard("Audio encoding") {
+                                    AudioEncodingFields(state.audioEncoding, state.format, !state.busy, change = model::setAudioEncoding)
+                                }
+                            }
                         }
                         state.result?.let { result ->
                             ResultCard(result, openOutput, shareOutputs, !metadata.state.busy) { output ->
                                 openTagEditor(output.uri)
                             }
                         }
+                        state.editedVideo?.let { output -> EditedVideoResult(output, openOutput, shareOutputs) }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
-                if (source?.tracks?.isNotEmpty() == true) {
+                if (source != null && (source.tracks.isNotEmpty() || state.hasVideoEdits)) {
                     ExportBar(
                         state,
                         start = {
@@ -181,6 +206,7 @@ internal fun Studio(
                             else if (state.folder == null && Build.VERSION.SDK_INT < 29) chooseFolder(true)
                             else model.startExport()
                         },
+                        saveVideo = { model.videoDestination()?.let(chooseVideoDestination) },
                         cancel = model::cancelExport,
                     )
                 }
@@ -198,7 +224,9 @@ internal fun Studio(
             dismissButton = { TextButton(onClick = { closeFile = false }) { Text("Cancel") } },
         )
     }
-    if (mediaInfo) state.source?.let { MediaInfoDialog(it) { mediaInfo = false } }
+    if (mediaInfo) state.source?.let { source ->
+        MediaInfoDialog(source, state.utc, model::setUtc) { mediaInfo = false }
+    }
     pendingTagFile?.let { uri ->
         AlertDialog(
             onDismissRequest = { pendingTagFile = null },
@@ -226,8 +254,8 @@ private fun StudioBar(
     goBack: () -> Unit,
 ) {
     Row(
-        Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp).height(61.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp).height(61.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (page != StudioPage.EXTRACT) {
@@ -246,11 +274,13 @@ private fun StudioBar(
             }
         } else {
             val tile = RoundedCornerShape(11.dp)
-            Image(
-                painter = painterResource(R.drawable.avtoolbox_channel_foreground),
-                contentDescription = null,
-                modifier = Modifier.size(35.dp).background(Panel, tile).border(1.dp, Line, tile),
-            )
+            IconButton(onClick = openAbout, modifier = Modifier.size(48.dp)) {
+                Image(
+                    painter = painterResource(R.drawable.avtoolbox_channel_foreground),
+                    contentDescription = "About AVToolbox",
+                    modifier = Modifier.size(35.dp).background(Panel, tile).border(1.dp, Line, tile),
+                )
+            }
             Text("AVToolbox", Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.titleLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = openTags, enabled = tagsEnabled, contentPadding = PaddingValues(horizontal = 7.dp)) {
@@ -277,7 +307,7 @@ private fun ImportVideo(reading: Boolean, chooseVideo: () -> Unit, chooseAudio: 
         }
         AudioArtwork()
         StudioButton(
-            label = if (reading) "Reading video…" else "Choose video",
+            label = if (reading) "Reading file…" else "Choose video",
             mark = Mark.FOLDER,
             enabled = !reading,
             working = reading,
@@ -360,31 +390,33 @@ private fun AudioArtwork() {
 
 @Composable
 private fun SourceHeader(source: SourceVideo, reading: Boolean, enabled: Boolean, chooseVideo: () -> Unit, showInfo: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        Box(Modifier.size(43.dp).background(Raised, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
-            Glyph(if (source.hasVideo) Mark.VIDEO else Mark.WAVE, Lilac)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(source.name, color = Paper, style = MaterialTheme.typography.titleMedium,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
-            val details = listOfNotNull(
-                source.durationMillis?.let(::playbackTime),
-                if (source.tracks.size == 1) "1 audio track" else "${source.tracks.size} audio tracks",
-            )
-            Text(details.joinToString("  ·  "), color = Muted, style = MaterialTheme.typography.bodySmall)
-        }
-        TextButton(onClick = showInfo, contentPadding = PaddingValues(horizontal = 4.dp)) { Text("MediaInfo") }
-        IconButton(enabled = enabled, onClick = chooseVideo, modifier = Modifier.size(48.dp)) {
-            val label = when {
-                reading -> "Reading file"
-                source.hasVideo -> "Change video"
-                else -> "Change audio"
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(43.dp).background(Raised, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
+                Glyph(if (source.hasVideo) Mark.VIDEO else Mark.WAVE, Lilac)
             }
-            Glyph(Mark.FOLDER, if (enabled) Lilac else Muted, description = label)
+            Column(Modifier.weight(1f)) {
+                Text(source.name, color = Paper, style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.semantics { heading() })
+                val details = listOfNotNull(
+                    source.durationMillis?.let(::playbackTime),
+                    if (source.tracks.size == 1) "1 audio track" else "${source.tracks.size} audio tracks",
+                )
+                Text(details.joinToString("  ·  "), color = Muted, style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = showInfo) { Text("MediaInfo") }
+            TextButton(enabled = enabled, onClick = chooseVideo) {
+                Glyph(Mark.FOLDER, if (enabled) Lilac else Muted, 17.dp)
+                Spacer(Modifier.width(7.dp))
+                val label = when {
+                    reading -> "Reading file…"
+                    source.hasVideo -> "Change video"
+                    else -> "Change audio"
+                }
+                Text(label)
+            }
         }
     }
 }
@@ -494,26 +526,47 @@ private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat) -> Uni
 }
 
 @Composable
-private fun ExportBar(state: StudioState, start: () -> Unit, cancel: () -> Unit) {
+private fun ExportBar(state: StudioState, start: () -> Unit, saveVideo: () -> Unit, cancel: () -> Unit) {
     val progress = state.progress
     HorizontalDivider(color = Line)
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 8.dp)) {
         if (progress == null) {
             val count = state.selected.size
-            val label = when (count) {
-                0 -> "Select tracks to export"
-                else -> if (state.source?.hasVideo == false) "Save As"
-                    else if (count == 1) "Export 1 track" else "Export $count tracks"
+            val canSave = !state.busy && state.edit?.kept?.isEmpty() != true
+            if (state.hasVideoEdits) {
+                StudioButton("Save edited video as", Mark.DOWNLOAD, enabled = canSave, onClick = saveVideo)
+                if (state.source?.tracks?.isNotEmpty() == true) {
+                    val audioLabel = when (count) {
+                        0 -> "Select audio tracks to export"
+                        1 -> "Export 1 audio track"
+                        else -> "Export $count audio tracks"
+                    }
+                    TextButton(onClick = start, enabled = count > 0 && canSave, modifier = Modifier.fillMaxWidth()) {
+                        Text(audioLabel)
+                    }
+                }
+            } else {
+                val label = when {
+                    count == 0 -> "Select tracks to export"
+                    state.source?.hasVideo == false -> "Save As"
+                    count == 1 -> "Export 1 track"
+                    else -> "Export $count tracks"
+                }
+                StudioButton(label, Mark.DOWNLOAD, enabled = count > 0 && canSave, onClick = start)
             }
-            StudioButton(label, Mark.DOWNLOAD,
-                enabled = count > 0 && !state.busy && state.edit?.kept?.isEmpty() != true, onClick = start)
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    Text(if (progress.cancelling) "Cancelling…" else "Exporting track ${progress.trackNumber}",
-                        color = Paper, style = MaterialTheme.typography.titleMedium)
-                    Text("${progress.completed} of ${progress.total} processed", color = Muted,
-                        style = MaterialTheme.typography.bodySmall)
+                    val label = when {
+                        progress.cancelling -> "Cancelling…"
+                        progress.trackNumber == null -> "Saving edited video…"
+                        else -> "Exporting track ${progress.trackNumber}"
+                    }
+                    Text(label, color = Paper, style = MaterialTheme.typography.titleMedium)
+                    if (progress.trackNumber != null) {
+                        Text("${progress.completed} of ${progress.total} processed", color = Muted,
+                            style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 TextButton(enabled = !progress.cancelling, onClick = cancel) { Text("Cancel") }
             }
@@ -528,6 +581,28 @@ private fun ExportBar(state: StudioState, start: () -> Unit, cancel: () -> Unit)
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun EditedVideoResult(output: AudioOutput, open: (AudioOutput) -> Unit, share: (List<AudioOutput>) -> Unit) {
+    Column(Modifier.fillMaxWidth().card().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Glyph(Mark.CHECK, Lime)
+            Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
+                Text("Edited video saved", Modifier.semantics { heading() }, color = Paper,
+                    style = MaterialTheme.typography.titleMedium)
+                Text(output.name, color = Muted, style = MaterialTheme.typography.bodyMedium)
+            }
+            IconButton(onClick = { share(listOf(output)) }) {
+                Glyph(Mark.SHARE, Lime, description = "Share edited video")
+            }
+        }
+        if (!output.modifiedPreserved) {
+            Text("The provider couldn’t preserve the modified date.", color = Muted,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        TextButton(onClick = { open(output) }) { Text("Open video") }
     }
 }
 

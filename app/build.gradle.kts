@@ -1,7 +1,4 @@
 ﻿import java.time.Instant
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 
 plugins {
     id("com.android.application") version "9.1.1"
@@ -59,9 +56,7 @@ abstract class GenerateBuildTimestamp : DefaultTask() {
 
     @TaskAction
     fun generate() {
-        val timestamp = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss 'UTC'", Locale.ROOT)
-            .withZone(ZoneOffset.UTC)
-            .format(Instant.now())
+        val timestamp = Instant.now().epochSecond * 1000
         val resource = resourceDirectory.file("values/build_timestamp.xml").get().asFile
         resource.parentFile.mkdirs()
         resource.writeText(

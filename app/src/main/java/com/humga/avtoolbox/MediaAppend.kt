@@ -3,7 +3,6 @@ package com.humga.avtoolbox
 import android.app.Application
 import android.content.Context
 import android.net.Uri
-import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.system.ErrnoException
 import android.system.Os
@@ -22,7 +21,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.CancellationException
-import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
 internal enum class AppendKind(val label: String, val mimeTypes: List<String>) {
@@ -276,7 +274,9 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         total: Long?,
     ) {
         val video = settings.kind == AppendKind.VIDEO
-        val geometry = if (video) appendGeometry(settings) else null
+        val geometry = if (video) {
+            videoGeometry(settings.items.first().videoStream, settings.encoding.resolution, settings.encoding.frameRate.value)
+        } else null
         val audioCount = if (video) settings.items.maxOf { it.tracks.size } else 1
         val args = appendArguments()
         args += listOf("-filter_complex_threads", "2")
@@ -286,7 +286,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
             args += input.options + listOf("-i", input.url)
         }
         args += listOf("-filter_complex", appendGraph(settings, audioCount, geometry))
-        if (geometry != null) args += videoEncodingArgs(settings.encoding, geometry)
+        if (geometry != null) args += videoEncodingArgs(settings.encoding.videoCodec, settings.encoding.videoBitrate, geometry)
         if (audioCount > 0) {
             repeat(audioCount) { args += listOf("-map", "[audio$it]") }
             args += audioEncodingArgs(settings)
@@ -398,69 +398,7 @@ private fun audioEncodingArgs(settings: AppendState): List<String> = buildList {
     }
 }
 
-private data class AppendGeometry(val width: Int, val height: Int, val fps: String)
-
-private fun videoEncodingArgs(encoding: AppendEncoding, geometry: AppendGeometry): List<String> = buildList {
-    val codec = encoding.videoCodec
-    addAll(listOf("-map", "[video]", "-c:v", codec.encoder, "-threads:v", "2"))
-    if (codec.hardwareMime != null) {
-        // Extract the headers from actual packets. Some Android encoders do not resume after
-        // FFmpeg drains a dummy frame to obtain the global header.
-        addAll(listOf("-flags:v", "-global_header", "-bsf:v", "extract_extradata"))
-        if (Build.VERSION.SDK_INT >= 28) addAll(listOf("-ndk_codec", "1", "-ndk_async", "1"))
-    }
-    if (codec == AppendVideoCodec.FFV1) return@buildList
-    val selectedBitrate = encoding.videoBitrate.kbps
-    when {
-        selectedBitrate != null -> addAll(listOf("-b:v", "${selectedBitrate}k"))
-        codec == AppendVideoCodec.MPEG4 -> addAll(listOf("-q:v", "3"))
-        else -> {
-            val framesPerSecond = frameRateValue(geometry.fps) ?: 30.0
-            val bitsPerPixel = if (codec == AppendVideoCodec.HEVC) 0.09 else 0.14
-            val kbps = (geometry.width.toDouble() * geometry.height * framesPerSecond * bitsPerPixel / 1_000)
-                .roundToInt().coerceIn(500, 40_000)
-            addAll(listOf("-b:v", "${kbps}k"))
-        }
-    }
-}
-
-private fun frameRateValue(value: String?): Double? {
-    val rates = value?.split('/', limit = 2) ?: return null
-    val numerator = rates.first().toIntOrNull() ?: return null
-    val denominator = if (rates.size == 2) rates[1].toIntOrNull() ?: return null else 1
-    if (numerator <= 0 || denominator <= 0) return null
-    return (numerator.toDouble() / denominator).takeIf { it in 1.0..240.0 }
-}
-
-private fun appendGeometry(settings: AppendState): AppendGeometry {
-    val first = settings.items.first().videoStream
-    val rotation = first?.allProperties?.optJSONArray("side_data_list")?.let { data ->
-        (0 until data.length()).firstNotNullOfOrNull { i ->
-            data.optJSONObject(i)?.takeIf { it.has("rotation") }?.optInt("rotation")
-        }
-    } ?: 0
-    val sideways = rotation % 180 != 0
-    val pixelAspect = first?.allProperties?.optString("sample_aspect_ratio")?.split(':', limit = 2)
-    val numerator = pixelAspect?.getOrNull(0)?.toIntOrNull() ?: 0
-    val denominator = pixelAspect?.getOrNull(1)?.toIntOrNull() ?: 0
-    val pixelWidth = if (numerator > 0 && denominator > 0) numerator.toDouble() / denominator else 1.0
-    val displayWidth = ((first?.width ?: 1280L) * pixelWidth).coerceAtLeast(2.0)
-    val displayHeight = (first?.height ?: 720L).toDouble().coerceAtLeast(2.0)
-    val firstWidth = if (sideways) displayHeight else displayWidth
-    val firstHeight = if (sideways) displayWidth else displayHeight
-    val resolution = settings.encoding.resolution
-    val scale = if (resolution.maxWidth != null && resolution.maxHeight != null) {
-        minOf(1.0, resolution.maxWidth / maxOf(firstWidth, firstHeight),
-            resolution.maxHeight / minOf(firstWidth, firstHeight))
-    } else 1.0
-    val width = ((firstWidth * scale / 2).roundToInt() * 2).coerceAtLeast(2)
-    val height = ((firstHeight * scale / 2).roundToInt() * 2).coerceAtLeast(2)
-    val sourceFps = first?.averageFrameRate?.takeIf { frameRateValue(it) != null }
-    val fps = settings.encoding.frameRate.value ?: sourceFps ?: "30"
-    return AppendGeometry(width, height, fps)
-}
-
-private fun appendGraph(settings: AppendState, audioCount: Int, geometry: AppendGeometry?): String {
+private fun appendGraph(settings: AppendState, audioCount: Int, geometry: VideoGeometry?): String {
     val video = geometry != null
     val sampleRate = settings.sampleRate
     val layout = settings.encoding.channels.layout
@@ -477,9 +415,7 @@ private fun appendGraph(settings: AppendState, audioCount: Int, geometry: Append
         val videoOffset = ((videoStart - fileStart) * 1000).roundToLong()
         if (geometry != null) {
             val stream = videoStream ?: throw MetadataError("Choose video files for video append.")
-            val (width, height, fps) = geometry
-            graph += "[$i:${stream.index}]scale=$width:$height:force_original_aspect_ratio=decrease:" +
-                "force_divisible_by=2:reset_sar=1,pad=$width:$height:(ow-iw)/2:(oh-ih)/2,fps=$fps," +
+            graph += "[$i:${stream.index}]${fitVideo(geometry)},fps=${geometry.fps}," +
                 "${pixelFormat}settb=AVTB,setpts=PTS-STARTPTS[v$i]"
             segments.append("[v$i]")
         }

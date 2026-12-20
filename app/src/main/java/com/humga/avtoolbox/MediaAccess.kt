@@ -107,6 +107,15 @@ internal class MediaAccess(private val context: Context) {
             Log.e(LOG_TAG, "Removing incomplete output $uri", ex)
         }
     }
+
+    fun removeEmptyDocument(uri: Uri) {
+        try {
+            val empty = context.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize == 0L } == true
+            if (empty) deleteIncomplete(uri, IOException("The save was interrupted before writing $uri"))
+        } catch (ex: Exception) {
+            Log.w(LOG_TAG, "Checking the interrupted output $uri", ex)
+        }
+    }
 }
 
 internal const val PRESERVE_MODIFIED = "preserveModifiedDate"

@@ -69,9 +69,9 @@ internal enum class AppendSampleRate(val label: String, val hz: Int) {
     RATE_48000("48 kHz", 48_000),
 }
 
-internal enum class AppendChannels(val label: String, val layout: String) {
-    MONO("Mono", "mono"),
-    STEREO("Stereo", "stereo"),
+internal enum class AppendChannels(val label: String, val layout: String, val count: Int) {
+    MONO("Mono", "mono", 1),
+    STEREO("Stereo", "stereo", 2),
 }
 
 internal data class AppendEncoding(

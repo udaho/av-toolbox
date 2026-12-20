@@ -7,11 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -19,8 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Switch
@@ -31,7 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
@@ -54,25 +48,24 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         state.error?.let { ErrorCard(it, model::clearError) }
-        SettingsHeading("Default output")
-        Column(Modifier.fillMaxWidth().card().selectableGroup()) {
-            videoAudioFormats.forEachIndexed { index, format ->
-                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 13.dp), color = Line)
-                SettingChoice(format.label, format.description, state.defaultFormat == format, !state.busy) {
-                    model.setDefaultFormat(format)
-                }
-            }
+        EncodingCard("Default audio encoding") {
+            MediaOption("Extraction format", state.defaultFormat, videoAudioFormats, AudioFormat::label,
+                !state.busy, change = model::setDefaultFormat)
+            MediaOption("Audio Save As format", state.defaultAudioSaveFormat, listOf(null) + AudioFormat.entries,
+                { it?.label ?: "Match source" }, !state.busy, change = model::setDefaultAudioSaveFormat)
+            HorizontalDivider(color = Line)
+            AudioEncodingFields(state.defaultAudioEncoding, state.defaultFormat, !state.busy,
+                defaults = true, change = model::setDefaultAudioEncoding)
         }
-        SettingsHeading("Default quality")
-        Column(Modifier.fillMaxWidth().card().selectableGroup()) {
-            AudioQuality.entries.forEachIndexed { index, quality ->
-                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 13.dp), color = Line)
-                SettingChoice(quality.label, quality.details(state.defaultFormat), state.defaultQuality == quality, !state.busy) {
-                    model.setDefaultQuality(quality)
-                }
-            }
+        EncodingCard("Default video encoding") {
+            VideoEditEncodingFields(state.defaultVideoEncoding, model.videoEncoders, hasAudio = true,
+                enabled = !state.busy, change = model::setDefaultVideoEncoding)
         }
         SettingsHeading("File dates")
+        Column(Modifier.fillMaxWidth().card().padding(horizontal = 13.dp, vertical = 6.dp)) {
+            Text("Display time zone", color = Paper, style = MaterialTheme.typography.titleMedium)
+            DisplayTimeZonePicker(state.utc, model::setUtc)
+        }
         Row(Modifier.fillMaxWidth().card().padding(13.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f)) {
@@ -128,33 +121,6 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
 @Composable
 private fun SettingsHeading(title: String) {
     Text(title, Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
-}
-
-@Composable
-private fun SettingChoice(
-    label: String,
-    details: String,
-    selected: Boolean,
-    enabled: Boolean,
-    choose: () -> Unit,
-) {
-    Row(
-        Modifier.fillMaxWidth().selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = choose)
-            .heightIn(min = 55.dp).padding(horizontal = 13.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(13.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        RadioButton(
-            selected = selected,
-            onClick = null,
-            enabled = enabled,
-            colors = RadioButtonDefaults.colors(selectedColor = Lime, unselectedColor = Muted),
-        )
-        Column {
-            Text(label, color = Paper, style = MaterialTheme.typography.titleMedium)
-            Text(details, color = Muted, style = MaterialTheme.typography.bodySmall)
-        }
-    }
 }
 
 @Composable

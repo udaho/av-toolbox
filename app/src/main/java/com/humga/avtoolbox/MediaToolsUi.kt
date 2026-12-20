@@ -1,5 +1,8 @@
 package com.humga.avtoolbox
 
+import android.content.ClipData
+import android.util.Log
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -19,17 +23,25 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.Clipboard
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.arthenica.ffmpegkit.StreamInformation
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun AudioFormatPicker(selected: AudioFormat, enabled: Boolean, change: (AudioFormat) -> Unit) {
@@ -38,7 +50,7 @@ internal fun AudioFormatPicker(selected: AudioFormat, enabled: Boolean, change: 
 }
 
 @Composable
-private fun <T> MediaOption(
+internal fun <T> MediaOption(
     title: String,
     selected: T,
     choices: List<T>,
@@ -221,51 +233,121 @@ private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
 }
 
 @Composable
-internal fun MediaInfoDialog(source: SourceVideo, dismiss: () -> Unit) {
-    val info = source.info
+internal fun MediaInfoDialog(source: SourceVideo, utc: Boolean, selectUtc: (Boolean) -> Unit, dismiss: () -> Unit) {
+    val context = LocalContext.current
+    val systemClipboard = LocalClipboard.current
+    val clipboard = remember(systemClipboard, context, source.name) {
+        MediaInfoClipboard(systemClipboard) { ex ->
+            Log.w(LOG_TAG, "Copying MediaInfo for ${source.name}", ex)
+            Toast.makeText(context, "Couldn’t copy the MediaInfo report.", Toast.LENGTH_LONG).show()
+        }
+    }
+    val scope = rememberCoroutineScope()
+    val sections = mediaInfoSections(source, utc)
+    var copied by remember(source, utc) { mutableStateOf(false) }
     AlertDialog(
         onDismissRequest = dismiss,
-        title = { Text("MediaInfo") },
+        title = {
+            CompositionLocalProvider(LocalClipboard provides clipboard) {
+                SelectionContainer { Text("MediaInfo") }
+            }
+        },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(source.name, color = Paper, style = MaterialTheme.typography.titleMedium)
-                InfoLine("Container", info.longFormat?.takeUnless { it == "unknown" } ?: info.format)
-                InfoLine("Duration", source.durationMillis?.let(::exactTimestamp))
-                InfoLine("Size", info.size?.toLongOrNull()?.let { "$it bytes" })
-                InfoLine("Bit rate", info.bitrate?.toLongOrNull()?.let { "${it / 1000} kb/s" })
-                info.streams.orEmpty().forEach { StreamInfo(it) }
-                val tags = textTags(TagContainer.MP3, info.tags)
-                if (tags.isNotEmpty()) {
-                    HorizontalDivider(color = Line)
-                    Text("Tags", color = Lilac, style = MaterialTheme.typography.titleMedium)
-                    tags.forEach { (key, value) -> InfoLine(key, value) }
+            Column {
+                DisplayTimeZonePicker(utc, selectUtc)
+                CompositionLocalProvider(LocalClipboard provides clipboard) {
+                    SelectionContainer(Modifier.weight(1f, fill = false)) {
+                        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            sections.forEachIndexed { index, (title, fields) ->
+                                if (index != 0) HorizontalDivider(color = Line)
+                                Text(title, color = if (index == 0) Paper else Lilac,
+                                    style = if (index == 0) MaterialTheme.typography.titleMedium else MaterialTheme.typography.labelLarge)
+                                fields.forEach { (label, value) -> InfoLine(label, value) }
+                            }
+                        }
+                    }
                 }
             }
         },
         confirmButton = { TextButton(onClick = dismiss) { Text("Done") } },
+        dismissButton = {
+            TextButton(onClick = {
+                val report = buildString {
+                    appendLine("MediaInfo")
+                    for ((title, fields) in sections) {
+                        appendLine()
+                        appendLine(title)
+                        for ((label, value) in fields) appendLine("$label: $value")
+                    }
+                }.trimEnd()
+                scope.launch {
+                    copied = clipboard.copy(ClipEntry(ClipData.newPlainText("MediaInfo", report)))
+                }
+            }) { Text(if (copied) "Copied" else "Copy all") }
+        },
+    )
+}
+
+private class MediaInfoClipboard(
+    private val delegate: Clipboard,
+    private val onFailure: (RuntimeException) -> Unit,
+) : Clipboard by delegate {
+    override suspend fun setClipEntry(clipEntry: ClipEntry?) {
+        copy(clipEntry)
+    }
+
+    suspend fun copy(entry: ClipEntry?): Boolean = try {
+        delegate.setClipEntry(entry)
+        true
+    } catch (ex: CancellationException) {
+        throw ex
+    } catch (ex: RuntimeException) {
+        onFailure(ex)
+        false
+    }
+}
+
+private data class MediaInfoSection(val title: String, val fields: List<Pair<String, String>>) {
+    constructor(title: String, vararg fields: Pair<String, String?>) : this(title,
+        fields.mapNotNull { (label, value) -> value?.takeIf { it.isNotBlank() }?.let { label to it } })
+}
+
+private fun mediaInfoSections(source: SourceVideo, utc: Boolean): List<MediaInfoSection> {
+    val info = source.info
+    val modified = source.modified?.let { displayTimestamp(it, utc) } ?: "Unavailable"
+    return buildList {
+        add(MediaInfoSection(source.name,
+            "Modified time" to modified,
+            "Container" to (info.longFormat?.takeUnless { it == "unknown" } ?: info.format),
+            "Duration" to source.durationMillis?.let(::exactTimestamp),
+            "Size" to info.size?.toLongOrNull()?.let { "$it bytes" },
+            "Bit rate" to info.bitrate?.toLongOrNull()?.let { "${it / 1000} kb/s" },
+        ))
+        info.streams.orEmpty().forEach { add(streamInfo(it)) }
+        val tags = textTags(TagContainer.MP3, info.tags)
+        if (tags.isNotEmpty()) add(MediaInfoSection("Tags", tags.toList()))
+    }
+}
+
+private fun streamInfo(stream: StreamInformation): MediaInfoSection {
+    val kind = if (stream.isAttachedPicture) "Cover art" else stream.type?.replaceFirstChar { it.uppercaseChar() }.orEmpty()
+    val dimensions = if (stream.width != null && stream.height != null) "${stream.width} × ${stream.height}" else null
+    val title = if (stream.type == "audio") audioTrackTitle(stream.tags) else stream.tags?.optString("title")
+    return MediaInfoSection("Stream ${stream.index ?: 0}  ·  $kind",
+        "Codec" to (stream.codecLong?.takeUnless { it == "unknown" } ?: stream.codec),
+        "Dimensions" to dimensions,
+        "Frame rate" to stream.averageFrameRate?.takeUnless { it == "0/0" },
+        "Sample rate" to stream.sampleRate?.let { "$it Hz" },
+        "Channels" to (stream.channelLayout ?: stream.allProperties?.optString("channels")),
+        "Language" to stream.tags?.optString("language"),
+        "Title" to title,
     )
 }
 
 @Composable
-private fun StreamInfo(stream: StreamInformation) {
-    HorizontalDivider(color = Line)
-    val kind = if (stream.isAttachedPicture) "Cover art" else stream.type?.replaceFirstChar { it.uppercaseChar() }.orEmpty()
-    Text("Stream ${stream.index ?: 0}  ·  $kind", color = Lilac, style = MaterialTheme.typography.labelLarge)
-    InfoLine("Codec", stream.codecLong?.takeUnless { it == "unknown" } ?: stream.codec)
-    if (stream.width != null && stream.height != null) InfoLine("Dimensions", "${stream.width} × ${stream.height}")
-    InfoLine("Frame rate", stream.averageFrameRate?.takeUnless { it == "0/0" })
-    InfoLine("Sample rate", stream.sampleRate?.let { "$it Hz" })
-    InfoLine("Channels", stream.channelLayout ?: stream.allProperties?.optString("channels"))
-    InfoLine("Language", stream.tags?.optString("language"))
-    InfoLine("Title", stream.tags?.optString("title"))
-}
-
-@Composable
-private fun InfoLine(label: String, value: String?) {
-    if (!value.isNullOrBlank()) {
-        Column {
-            Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
-            Text(value, color = Paper, style = MaterialTheme.typography.bodyMedium)
-        }
+private fun InfoLine(label: String, value: String) {
+    Column {
+        Text(label, color = Muted, style = MaterialTheme.typography.labelMedium)
+        Text(value, color = Paper, style = MaterialTheme.typography.bodyMedium)
     }
 }
