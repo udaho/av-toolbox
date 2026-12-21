@@ -22,6 +22,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,6 +42,10 @@ internal fun TimelineEditor(
     position: Long,
     enabled: Boolean,
     update: (TimelineEdit) -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    undo: () -> Unit,
+    redo: () -> Unit,
     previewEdited: Boolean,
     togglePreview: () -> Unit,
     loop: MediaRange?,
@@ -48,15 +53,16 @@ internal fun TimelineEditor(
     stepFrame: ((Int) -> Unit)?,
     seek: (Long) -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(edit.changed || canUndo || canRedo) }
     var selection by rememberSaveable { mutableStateOf(-1) }
     var precise by rememberSaveable { mutableStateOf(false) }
     val selectedCut = edit.cuts.getOrNull(selection)
-    val range = selectedCut ?: edit.window
     val title = if (selectedCut == null) "Export range" else "Cut ${selection + 1}"
     var visibleStart by rememberSaveable(edit.duration) { mutableLongStateOf(0L) }
     var visibleEnd by rememberSaveable(edit.duration) { mutableLongStateOf(edit.duration) }
     val visible = MediaRange(visibleStart, visibleEnd)
+    var dragged by remember(edit, selection, visible) { mutableStateOf<MediaRange?>(null) }
+    val range = dragged ?: selectedCut ?: edit.window
     val span = visible.length.toDouble()
     val zoomed = visible.length < edit.duration
     fun setViewport(range: MediaRange) {
@@ -74,15 +80,10 @@ internal fun TimelineEditor(
     }
     val kept = edit.kept
 
-    fun change(range: MediaRange) {
-        if (selectedCut == null) {
-            update(edit.copy(window = range))
-        } else {
-            val cuts = edit.cuts.toMutableList()
-            cuts[selection] = range
-            update(edit.copy(cuts = cuts))
-        }
-    }
+    fun withRange(range: MediaRange): TimelineEdit = if (selectedCut == null) edit.copy(window = range)
+        else edit.copy(cuts = edit.cuts.mapIndexed { index, cut -> if (index == selection) range else cut })
+
+    fun change(range: MediaRange) = update(withRange(range))
 
     Column(Modifier.fillMaxWidth().padding(horizontal = 13.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -90,6 +91,11 @@ internal fun TimelineEditor(
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide trim" else "Trim & cut") }
         }
         if (!expanded) return@Column
+
+        Row {
+            TextButton(enabled = enabled && canUndo, onClick = { selection = -1; undo() }) { Text("Undo") }
+            TextButton(enabled = enabled && canRedo, onClick = { selection = -1; redo() }) { Text("Redo") }
+        }
 
         if (edit.changed && kept.isNotEmpty()) {
             FilterChip(selected = previewEdited, enabled = enabled, onClick = togglePreview, label = { Text("Preview edits") })
@@ -100,7 +106,7 @@ internal fun TimelineEditor(
             FilterChip(selected = loop != null, enabled = enabled, onClick = { toggleLoop(if (loop != null) null else loopCut) },
                 label = { Text("Loop across cut") })
         }
-        TimelineVisual(source, track, edit, visible, position, enabled, setVisible = ::setViewport, seek = seek)
+        TimelineVisual(source, track, dragged?.let(::withRange) ?: edit, visible, position, enabled, setVisible = ::setViewport, seek = seek)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             TextButton(enabled = enabled && visible.length > minOf(edit.duration, 300L), onClick = { zoomBy(2f) }) {
                 Text("Zoom in")
@@ -136,9 +142,15 @@ internal fun TimelineEditor(
                         (visible.start + values.start * span).roundToLong().coerceIn(0, range.end - 1)
                     val end = if (values.endInclusive == endFraction) range.end else
                         (visible.start + values.endInclusive * span).roundToLong().coerceIn(start + 1, edit.duration)
-                    if (start != range.start || end != range.end) change(MediaRange(start, end))
+                    if (start != range.start || end != range.end) dragged = MediaRange(start, end)
                 },
-                onValueChangeFinished = { seek(range.start) },
+                onValueChangeFinished = {
+                    dragged?.let { finished ->
+                        dragged = null
+                        change(finished)
+                        seek(finished.start)
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().semantics { contentDescription = "$title handles" },
                 enabled = enabled,
             )

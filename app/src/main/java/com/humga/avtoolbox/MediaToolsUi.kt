@@ -157,7 +157,8 @@ private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
     val video = state.kind == AppendKind.VIDEO
     val enabled = !state.busy
     val encoding = state.encoding
-    val canCopy = remember(state.items, state.kind, state.format, state.videoFormat) { appendCopyStreams(state) != null }
+    val compatible = remember(state.items, state.kind, state.format, state.videoFormat) { appendCopyStreams(state) != null }
+    val canCopy = compatible && !state.audioEffectsActive
     var expanded by rememberSaveable { mutableStateOf(false) }
     if (video) {
         MediaOption("Output container", state.videoFormat, AppendVideoFormat.entries, AppendVideoFormat::label,
@@ -224,6 +225,7 @@ private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
                 MediaOption("Channels", encoding.channels, AppendChannels.entries, AppendChannels::label, enabled) {
                     model.setEncoding(encoding.copy(channels = it))
                 }
+                AudioEffectFields(encoding.effects, enabled) { model.setEncoding(encoding.copy(effects = it)) }
             }
         }
     }

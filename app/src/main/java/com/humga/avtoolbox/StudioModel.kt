@@ -26,6 +26,9 @@ private const val FILENAME_TEMPLATE = "filenameTemplate"
 internal data class StudioState(
     val source: SourceVideo? = null,
     val recentFiles: List<RecentFile> = emptyList(),
+    val drafts: List<SavedDraft> = emptyList(),
+    val draftAccessUri: Uri? = null,
+    val presets: List<AudioPreset> = emptyList(),
     val reading: Boolean = false,
     val selected: Set<Int> = emptySet(),
     val format: AudioFormat = AudioFormat.MP3,
@@ -38,6 +41,7 @@ internal data class StudioState(
     val defaultVideoEncoding: VideoEditEncoding = VideoEditEncoding(),
     val filenameTemplate: String = DEFAULT_TEMPLATE,
     val folder: ExportFolder? = null,
+    val locationOverride: ExportLocation? = null,
     val preparingExport: Boolean = false,
     val preparedExport: PreparedExport? = null,
     val lastExportId: String? = null,
@@ -47,6 +51,8 @@ internal data class StudioState(
     val renameError: String? = null,
     val error: String? = null,
     val edit: TimelineEdit? = null,
+    val undoEdits: List<TimelineEdit> = emptyList(),
+    val redoEdits: List<TimelineEdit> = emptyList(),
     val preserveModified: Boolean = true,
     val utc: Boolean = false,
     val preferAudioCopy: Boolean = true,
@@ -61,6 +67,11 @@ internal data class StudioState(
     val folderName: String
         get() = folder?.name ?: if (Build.VERSION.SDK_INT >= 29) DEFAULT_FOLDER else "Choose a folder"
 
+    val exportLocation: ExportLocation get() = locationOverride ?: ExportLocation(filenameTemplate, folder)
+    val exportFolderName: String get() = exportLocation.folder?.name ?: if (Build.VERSION.SDK_INT >= 29) DEFAULT_FOLDER else "Choose a folder"
+    val audioProfile: AudioProfile get() = AudioProfile(extractionFormat, audioEncoding, preferAudioCopy, exportLocation)
+    val defaultProfile: AudioProfile get() = AudioProfile(defaultFormat, defaultAudioEncoding, true, ExportLocation(filenameTemplate, folder))
+
     fun outputFormat(track: AudioTrack): AudioFormat = if (source?.hasVideo == true) {
         extractionFormat ?: matchingAudioFormat(track.codec) ?: AudioFormat.MP3
     } else format
@@ -73,6 +84,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
     private val preferences = app.getSharedPreferences("studio", Context.MODE_PRIVATE)
     private val resolver = app.contentResolver
     private val recentFiles = RecentFiles(resolver, preferences)
+    private val library = EditLibrary(preferences, recentFiles, mediaAccess::documentIdentity)
     private val folderFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     private var preparation: ExportCancellation? = null
     private var pendingExport: PreparedExport? = null
@@ -90,13 +102,17 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         private set
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (key == RETIRED_EXPORT_FOLDERS || key == PENDING_RECENT_GRANTS || key == EXPORT_HISTORY_REFERENCES) return@OnSharedPreferenceChangeListener
+        if (key == RETIRED_EXPORT_FOLDERS || key == PENDING_RECENT_GRANTS || key == EXPORT_HISTORY_REFERENCES || key == LIBRARY_REFERENCES) {
+            return@OnSharedPreferenceChangeListener
+        }
         state = when (key) {
             DISPLAY_UTC -> state.copy(utc = prefs.getBoolean(DISPLAY_UTC, false))
             EXPORT_FOLDER_URI, FOLDER_NAME -> state.copy(folder = savedFolder())
             FILENAME_TEMPLATE -> state.copy(filenameTemplate = savedFilenameTemplate())
             PRESERVE_MODIFIED -> state.copy(preserveModified = prefs.getBoolean(PRESERVE_MODIFIED, true))
             RECENT_FILES -> state.copy(recentFiles = recentFiles.load())
+            EDIT_DRAFTS -> state.copy(drafts = library.drafts())
+            AUDIO_PRESETS -> state.copy(presets = library.presets())
             else -> state.withEncodingDefaults()
         }
     }
@@ -111,6 +127,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
             preferences.selection<AudioQuality>("quality") ?: AudioQuality.STANDARD,
             sampleRate = preferences.selection<AppendSampleRate>("audioSampleRate"),
             channels = preferences.selection<AppendChannels>("audioChannels"),
+            effects = defaultEffects("audio"),
         )
         val video = VideoEditEncoding(
             format = preferences.selection<AppendVideoFormat>("editVideoFormat") ?: AppendVideoFormat.MP4,
@@ -124,15 +141,23 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                 if (preferences.contains("editVideoSampleRate")) preferences.selection<AppendSampleRate>("editVideoSampleRate")
                 else AppendSampleRate.RATE_48000,
                 preferences.selection<AppendChannels>("editVideoChannels"),
+                defaultEffects("editVideo"),
             ),
         ).compatible()
         return copy(defaultFormat = format, defaultAudioSaveFormat = preferences.selection<AudioFormat>("audioSaveFormat"),
             defaultAudioEncoding = audio, defaultVideoEncoding = video)
     }
 
+    private fun defaultEffects(prefix: String) = AudioEffects(
+        preferences.selection<JoinFade>("${prefix}JoinFade") ?: JoinFade.OFF,
+        preferences.selection<LoudnessTarget>("${prefix}Loudness") ?: LoudnessTarget.OFF,
+    )
+
     private fun loadSettings(): StudioState {
         return StudioState(
             recentFiles = recentFiles.load(),
+            drafts = library.drafts(),
+            presets = library.presets(),
             filenameTemplate = savedFilenameTemplate(),
             folder = savedFolder(),
             preserveModified = preferences.getBoolean(PRESERVE_MODIFIED, true),
@@ -188,25 +213,23 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
             var opened = false
             try {
                 val source = withContext(Dispatchers.IO) { files.inspect(uri, video) }
-                val tracks = if (source.hasVideo) source.tracks else source.tracks.take(1)
+                val draft = library.draft(uri)
+                val alternateDraft = draft?.takeUnless { it.uri == uri }
+                val canRekey = alternateDraft != null && (recentFiles.ensurePersistentRead(uri) || mediaAccess.isOwnedMedia(uri))
                 if (!fromExternal && externalMedia == null) savedState.remove<Uri>(EXTERNAL_MEDIA_URI)
-                recentFiles.record(source)
+                recentFiles.record(source.uri, source.name, source.hasVideo, replaces = alternateDraft?.uri.takeIf { canRekey })
                 recentRemoval?.takeIf { it.file.uri == uri }?.let { finishRecentRemoval(it, undo = false) }
                 openedUri?.let(recentFiles::release)
                 openedUri = uri
                 opened = true
-                state = state.copy(
-                    source = source,
-                    selected = tracks.map { it.index }.toSet(),
-                    format = state.defaultAudioSaveFormat ?: matchingAudioFormat(source.tracks.firstOrNull()?.codec) ?: AudioFormat.MP3,
-                    extractionFormat = state.defaultFormat,
-                    audioEncoding = state.defaultAudioEncoding,
-                    videoEncoding = state.defaultVideoEncoding,
-                    lastExportId = null,
-                    preferAudioCopy = true,
-                    preferVideoCopy = true,
-                    edit = source.durationMillis?.let(::TimelineEdit),
-                )
+                val compatible = draft?.matches(source) == true
+                if (canRekey && compatible) library.moveDraftAccess(alternateDraft, source)
+                val fresh = freshEditor(source).copy(draftAccessUri = alternateDraft?.uri.takeUnless { canRekey })
+                state = when {
+                    draft == null -> fresh
+                    compatible -> draft.restore(fresh, source).let { it.copy(videoEncoding = it.videoEncoding.compatible()) }
+                    else -> fresh.copy(error = "This file changed. Check the timeline before making a new draft.")
+                }
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -224,12 +247,22 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         }
     }
 
+    private fun freshEditor(source: SourceVideo): StudioState {
+        val tracks = if (source.hasVideo) source.tracks else source.tracks.take(1)
+        return state.copy(source = source, draftAccessUri = null, selected = tracks.map { it.index }.toSet(),
+            format = state.defaultAudioSaveFormat ?: matchingAudioFormat(source.tracks.firstOrNull()?.codec) ?: AudioFormat.MP3,
+            extractionFormat = state.defaultFormat, audioEncoding = state.defaultAudioEncoding, videoEncoding = state.defaultVideoEncoding,
+            lastExportId = null, preferAudioCopy = true, preferVideoCopy = true, locationOverride = null,
+            edit = source.durationMillis?.let(::TimelineEdit), undoEdits = emptyList(), redoEdits = emptyList())
+    }
+
     fun closeFile() {
         if (state.busy) return
         if (externalMedia == null) savedState.remove<Uri>(EXTERNAL_MEDIA_URI)
         openedUri?.let(recentFiles::release)
         openedUri = null
-        state = state.copy(source = null, selected = emptySet(), edit = null, lastExportId = null, error = null)
+        state = state.copy(source = null, selected = emptySet(), edit = null, lastExportId = null, error = null,
+            locationOverride = null, draftAccessUri = null, undoEdits = emptyList(), redoEdits = emptyList())
     }
 
     fun clearRenameError() {
@@ -247,9 +280,10 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         state = state.copy(renaming = true, renameError = null)
         viewModelScope.launch {
             try {
-                val renamed = withContext(Dispatchers.IO) {
+                val (before, renamed) = withContext(Dispatchers.IO) {
                     originalMedia.withoutPendingRecovery(source.uri) {
-                        mediaAccess.rename(source, name, preserveModified)
+                        val latest = source.copy(modified = mediaAccess.modifiedMillis(source.uri))
+                        latest to mediaAccess.rename(latest, name, preserveModified)
                     }
                 }
                 if (source.uri != renamed.uri) {
@@ -260,7 +294,13 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                 if (source.uri != renamed.uri) recentFiles.release(source.uri)
                 if (savedState.get<Uri>(EXTERNAL_MEDIA_URI) == source.uri) savedState[EXTERNAL_MEDIA_URI] = renamed.uri
                 BackgroundExports.renamed(source.uri, renamed)
-                state = state.copy(source = renamed)
+                val previousAlias = state.draftAccessUri
+                val retainedAlias = previousAlias?.takeIf { alias ->
+                    mediaAccess.documentIdentity(alias) == mediaAccess.documentIdentity(renamed.uri) &&
+                        !recentFiles.ensurePersistentRead(renamed.uri) && !mediaAccess.isOwnedMedia(renamed.uri)
+                }
+                library.renameDraft(before, renamed, previousAlias, retainedAlias)
+                state = state.copy(source = renamed, draftAccessUri = retainedAlias)
                 onRename(source.uri, renamed)
             } catch (ex: CancellationException) {
                 throw ex
@@ -281,7 +321,63 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
     }
 
     fun updateEdit(edit: TimelineEdit) {
-        if (!state.busy) state = state.copy(edit = edit, lastExportId = null)
+        val previous = state.edit ?: return
+        if (state.busy || previous == edit) return
+        changeDraft(state.copy(edit = edit, undoEdits = (state.undoEdits + previous).takeLast(TIMELINE_UNDO_LIMIT),
+            redoEdits = emptyList(), lastExportId = null))
+    }
+
+    fun undoEdit() {
+        val current = state.edit ?: return
+        val previous = state.undoEdits.lastOrNull() ?: return
+        if (state.busy) return
+        changeDraft(state.copy(edit = previous, undoEdits = state.undoEdits.dropLast(1),
+            redoEdits = (state.redoEdits + current).takeLast(TIMELINE_UNDO_LIMIT), lastExportId = null))
+    }
+
+    fun redoEdit() {
+        val current = state.edit ?: return
+        val next = state.redoEdits.lastOrNull() ?: return
+        if (state.busy) return
+        changeDraft(state.copy(edit = next, redoEdits = state.redoEdits.dropLast(1),
+            undoEdits = (state.undoEdits + current).takeLast(TIMELINE_UNDO_LIMIT), lastExportId = null))
+    }
+
+    private fun changeDraft(updated: StudioState) {
+        if (updated == state) return
+        state = updated
+        val source = state.source ?: return
+        val draft = EditDraft.capture(source, mediaAccess.documentIdentity(source.uri), state)
+        library.saveDraft(draft.copy(uri = state.draftAccessUri ?: source.uri))
+    }
+
+    fun discardDraft(uri: Uri) {
+        if (state.busy) return
+        library.removeDraft(uri)
+        val source = state.source
+        if (source != null && (source.uri == uri || state.draftAccessUri == uri)) state = freshEditor(source).copy(error = null)
+    }
+
+    fun savePreset(name: String, useDefaults: Boolean = false) {
+        val normalized = name.trim()
+        if (state.busy || normalized.isEmpty()) return
+        val profile = if (!useDefaults && state.source?.hasVideo == true) state.audioProfile else state.defaultProfile
+        library.savePreset(normalized, profile)
+    }
+
+    fun applyPreset(preset: AudioPreset) {
+        if (state.busy || state.source?.hasVideo != true) return
+        val profile = preset.profile
+        changeDraft(state.copy(extractionFormat = profile.format, audioEncoding = profile.encoding,
+            preferAudioCopy = profile.preferCopy, locationOverride = profile.location, lastExportId = null))
+    }
+
+    fun removePreset(id: String) {
+        library.removePreset(id)
+    }
+
+    fun useDefaultExportLocation() {
+        if (!state.busy) changeDraft(state.copy(locationOverride = null))
     }
 
     fun previewDuration(duration: Long) {
@@ -299,25 +395,25 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
     fun toggle(track: AudioTrack) {
         if (state.busy) return
         val selected = state.selected
-        state = state.copy(selected = when {
+        changeDraft(state.copy(selected = when {
             state.source?.hasVideo == false -> setOf(track.index)
             track.index in selected -> selected - track.index
             else -> selected + track.index
-        })
+        }))
     }
 
     fun toggleAll() {
         if (state.busy) return
         val all = state.source?.tracks?.map { it.index }?.toSet().orEmpty()
-        state = state.copy(selected = if (all == state.selected) emptySet() else all)
+        changeDraft(state.copy(selected = if (all == state.selected) emptySet() else all))
     }
 
     fun setFormat(format: AudioFormat) {
-        if (!state.busy) state = state.copy(format = format)
+        if (!state.busy) changeDraft(state.copy(format = format))
     }
 
     fun setExtractionFormat(format: AudioFormat?) {
-        if (!state.busy) state = state.copy(extractionFormat = format)
+        if (!state.busy) changeDraft(state.copy(extractionFormat = format))
     }
 
     fun setDefaultFormat(format: AudioFormat?) {
@@ -331,26 +427,28 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
     }
 
     fun setAudioEncoding(encoding: AudioEncoding) {
-        if (!state.busy) state = state.copy(audioEncoding = encoding)
+        if (!state.busy) changeDraft(state.copy(audioEncoding = encoding))
     }
 
     fun preferAudioCopy(enabled: Boolean) {
-        if (!state.busy) state = state.copy(preferAudioCopy = enabled)
+        if (!state.busy) changeDraft(state.copy(preferAudioCopy = enabled))
     }
 
     fun preferVideoCopy(enabled: Boolean) {
-        if (!state.busy) state = state.copy(preferVideoCopy = enabled)
+        if (!state.busy) changeDraft(state.copy(preferVideoCopy = enabled))
     }
 
     fun setDefaultAudioEncoding(encoding: AudioEncoding) {
         if (state.busy) return
         preferences.edit().putString("quality", encoding.quality.name)
             .putString("audioSampleRate", encoding.sampleRate?.name)
-            .putString("audioChannels", encoding.channels?.name).apply()
+            .putString("audioChannels", encoding.channels?.name)
+            .putString("audioJoinFade", encoding.effects.fade.name)
+            .putString("audioLoudness", encoding.effects.loudness.name).apply()
     }
 
     fun setVideoEncoding(encoding: VideoEditEncoding) {
-        if (!state.busy) state = state.copy(videoEncoding = encoding.compatible())
+        if (!state.busy) changeDraft(state.copy(videoEncoding = encoding.compatible()))
     }
 
     fun setDefaultVideoEncoding(encoding: VideoEditEncoding) {
@@ -364,7 +462,9 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
             .putString("editVideoAudioCodec", video.audioCodec.name)
             .putString("editVideoAudioQuality", video.audio.quality.name)
             .putString("editVideoSampleRate", video.audio.sampleRate?.name ?: "source")
-            .putString("editVideoChannels", video.audio.channels?.name).apply()
+            .putString("editVideoChannels", video.audio.channels?.name)
+            .putString("editVideoJoinFade", video.audio.effects.fade.name)
+            .putString("editVideoLoudness", video.audio.effects.loudness.name).apply()
     }
 
     private fun VideoEditEncoding.compatible(): VideoEditEncoding {
@@ -410,7 +510,10 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
             preferences.edit().putString(EXPORT_FOLDER_URI, folder.uri.toString()).putString(FOLDER_NAME, folder.name).apply()
             state = state.copy(error = null)
             if (previous != null && previous != uri) recentFiles.retireExportFolder(previous)
-            if (exportAfter) prepareExport(StudioExport.EXTRACT)
+            if (exportAfter) {
+                state.locationOverride?.let { changeDraft(state.copy(locationOverride = it.copy(folder = folder))) }
+                prepareExport(StudioExport.EXTRACT)
+            }
         }
     }
 
@@ -428,7 +531,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         val token = ExportCancellation()
         preparation = token
         if (operation == StudioExport.EXTRACT) {
-            reviewedFolder = settings.folder?.uri
+            reviewedFolder = settings.exportLocation.folder?.uri
             reviewedFolder?.let(recentFiles::retain)
         }
         state = state.copy(preparingExport = true, error = null)
@@ -506,7 +609,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         val settings = prepared.settings
         val source = prepared.source
         val plan = prepared.plan
-        val inputs = listOfNotNull(source.uri, settings.folder?.uri.takeIf { destination == null })
+        val inputs = listOfNotNull(source.uri, settings.exportLocation.folder?.uri.takeIf { destination == null })
         val destinationName = location ?: if (destination == null) plan.destination else "Selected location"
         val id = if (prepared.operation == StudioExport.VIDEO && destination != null) {
             BackgroundExports.enqueue(plan.title, source.name, destinationName, plan.outputs.map { it.name }, inputs, destination) {
@@ -519,10 +622,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                 saved(0, output)
             }
         } else {
-            val batch = AudioBatch(source.uri, source.modified, prepared.tracks.mapIndexed { index, track ->
-                BatchTrack(track.index, track.number, settings.outputFormat(track), plan.outputs[index].copy.takeIf { prepared.useCopy })
-            }, settings.audioEncoding, settings.filenameTemplate, settings.folder.takeIf { destination == null },
-                settings.edit?.takeIf { it.changed }, settings.preserveModified)
+            val batch = prepared.audioBatch(automatic = destination == null)
             BackgroundExports.enqueue(plan.title, source.name, destinationName, plan.outputs.map { it.name }, inputs, destination,
                 retry = batch.takeIf { destination == null }) {
                 batch.export(app, this, batch.tracks.indices.toList(), destination, loaded = source)

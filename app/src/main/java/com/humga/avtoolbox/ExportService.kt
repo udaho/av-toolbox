@@ -14,8 +14,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
-import android.provider.DocumentsContract
-import android.provider.MediaStore
 import android.util.Log
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -241,27 +239,7 @@ internal object BackgroundExports {
         if (changed) persist()
     }
 
-    private fun documentIdentity(uri: Uri): Uri {
-        val authority = uri.authority ?: return uri
-        val supportsMediaUri = authority == "com.android.externalstorage.documents" ||
-            (Build.VERSION.SDK_INT >= 31 && authority == "com.android.providers.media.documents")
-        val mediaUri = if (authority == MediaStore.AUTHORITY) uri
-        else if (Build.VERSION.SDK_INT >= 29 && supportsMediaUri) {
-            try {
-                MediaStore.getMediaUri(app, uri)
-            } catch (ex: RuntimeException) {
-                Log.d(LOG_TAG, "Checking the MediaStore identity of $uri", ex)
-                null
-            }
-        } else null
-        if (mediaUri != null) {
-            val id = mediaUri.lastPathSegment?.toLongOrNull()
-            val volume = mediaUri.pathSegments.firstOrNull()
-            if (id != null && volume != null) return MediaStore.Files.getContentUri(if (volume == "internal") volume else "external", id)
-        }
-        if (!DocumentsContract.isDocumentUri(app, uri)) return uri
-        return DocumentsContract.buildDocumentUri(authority, DocumentsContract.getDocumentId(uri))
-    }
+    private fun documentIdentity(uri: Uri): Uri = MediaAccess(app).documentIdentity(uri)
 
     private fun submit(item: ExportJob, inputs: List<Uri>, run: suspend ExportTask.() -> Unit): String? {
         val references = (inputs + listOfNotNull(item.pendingUri)).distinct()

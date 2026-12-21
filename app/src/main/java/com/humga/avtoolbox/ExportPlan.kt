@@ -19,6 +19,8 @@ internal data class OutputPlan(
     val reason: String,
     val exactBytes: Long?,
     val copyBytes: Long?,
+    val sourceName: String? = null,
+    val note: String? = null,
 ) {
     val adjusted get() = (copy as? TimelineCopyPlan.Cut)?.takeIf { it.addedUs != 0L || it.lostUs != 0L }
     fun duration(useCopy: Boolean): Long? = if (useCopy && copy is TimelineCopyPlan.Cut) {
@@ -42,7 +44,12 @@ internal data class PreparedExport(
     val plan: ExportPlan,
     val tracks: List<AudioTrack> = emptyList(),
     val useCopy: Boolean = true,
-)
+) {
+    fun audioBatch(automatic: Boolean): AudioBatch = AudioBatch(source.uri, source.modified, tracks.mapIndexed { index, track ->
+        BatchTrack(track.index, track.number, settings.outputFormat(track), plan.outputs[index].copy.takeIf { useCopy })
+    }, settings.audioEncoding, settings.exportLocation.template, settings.exportLocation.folder.takeIf { automatic },
+        settings.edit?.takeIf { it.changed }, settings.preserveModified)
+}
 
 internal suspend fun prepareStudioExport(
     context: Context,
@@ -54,19 +61,22 @@ internal suspend fun prepareStudioExport(
     val copy = TimelineStreamCopy(context)
     val timeline = state.edit?.takeIf { it.changed }
     val exactMillis = timeline?.kept?.sumOf { it.length }
+    val joins = (timeline?.kept?.size ?: 0) > 1
     if (action == StudioExport.VIDEO) {
         val encoding = state.videoEncoding
         val sourceBitrate = source.info.bitrate?.toLongOrNull()
         val compatible = source.videoCopyStreams(encoding.format)
-        val possible = state.preferVideoCopy && compatible != null
+        val effects = encoding.audio.effects.forDuration(exactMillis).summary(joins).takeIf { source.tracks.isNotEmpty() }
+        val possible = effects == null && state.preferVideoCopy && compatible != null
         val index = compatible?.firstOrNull()?.index?.toInt()
         val candidate = if (possible && index != null && timeline != null) copy.plan(source, index, timeline, token) else null
         val copyPlan = candidate?.takeIf { it.kept.isNotEmpty() }
-        val reason = copyReason(state.preferVideoCopy, compatible != null, candidate, "The container can’t copy every selected stream.")
+        val method = effects ?: copyReason(state.preferVideoCopy, compatible != null, candidate, "The container can’t copy every selected stream.")
+        val note = encoding.audio.effects.durationNote(exactMillis).takeIf { source.tracks.isNotEmpty() }
         val audioBitrate = source.tracks.size * encoding.audio.quality.bitrate * 1_000L
         val encodeBitrate = encoding.bitrate.kbps?.let { it * 1_000L + audioBitrate } ?: sourceBitrate
         val plan = OutputPlan(editedVideoDestination(source, encoding.format).name, encoding.format.label, exactMillis,
-            copyPlan, reason, estimateBytes(encodeBitrate, exactMillis), estimateBytes(sourceBitrate, exactMillis))
+            copyPlan, method, estimateBytes(encodeBitrate, exactMillis), estimateBytes(sourceBitrate, exactMillis), note = note)
         return PreparedExport(action, state, source, ExportPlan("Save edited video", PICK_LOCATION, listOf(plan)))
     }
 
@@ -74,27 +84,29 @@ internal suspend fun prepareStudioExport(
     val plans = tracks.map { track ->
         token.check()
         val format = state.outputFormat(track)
+        val millis = exactMillis ?: track.durationMillis ?: source.durationMillis
+        val effects = state.audioEncoding.effects.forDuration(millis).summary(joins)
         val compatible = audioCodecFitsCopy(track.codec, format)
-        val candidate = if (state.preferAudioCopy && compatible) {
+        val candidate = if (effects == null && state.preferAudioCopy && compatible) {
             if (timeline == null) TimelineCopyPlan.WholeFile else copy.plan(source, track.index, timeline, token)
         } else null
         val copyPlan = candidate?.takeUnless { it is TimelineCopyPlan.Cut && it.kept.isEmpty() }
-        val reason = copyReason(state.preferAudioCopy, compatible, candidate, "The source codec needs conversion to ${format.label}.")
+        val method = effects ?: copyReason(state.preferAudioCopy, compatible, candidate, "The source codec needs conversion to ${format.label}.")
         val name = if (action == StudioExport.EXTRACT) {
-            exportName(state.filenameTemplate, source.name, track.number, track.language, format.extension)
+            exportName(state.exportLocation.template, source.name, track.number, track.language, format.extension)
         } else audioSaveName(source, format)
-        val millis = exactMillis ?: track.durationMillis ?: source.durationMillis
         val inputBits = source.info.streams.orEmpty().firstOrNull { it.index?.toInt() == track.index }
             ?.allProperties?.optString("bit_rate")?.toLongOrNull()
         val encodeBits = audioBitrate(format, state.audioEncoding, track)
-        OutputPlan(name, format.label, millis, copyPlan, reason, estimateBytes(encodeBits, millis), estimateBytes(inputBits, millis))
+        OutputPlan(name, format.label, millis, copyPlan, method, estimateBytes(encodeBits, millis), estimateBytes(inputBits, millis),
+            note = state.audioEncoding.effects.durationNote(millis))
     }
     val extraction = action == StudioExport.EXTRACT
-    val folder = state.folder?.uri
+    val folder = state.exportLocation.folder?.uri
     val primaryStorage = folder == null || (folder.authority == "com.android.externalstorage.documents" &&
         DocumentsContract.getTreeDocumentId(folder).substringBefore(':').equals("primary", ignoreCase = true))
     val plan = ExportPlan(if (extraction) "Export audio tracks" else "Save edited audio",
-        if (extraction) state.folderName else PICK_LOCATION, plans, extraction && primaryStorage)
+        if (extraction) state.exportFolderName else PICK_LOCATION, plans, extraction && primaryStorage)
     return PreparedExport(action, state, source, plan, tracks)
 }
 
@@ -194,12 +206,9 @@ internal data class AudioBatch(
     }
 
     fun toJson(): JSONObject = JSONObject().put("uri", source.toString()).put("modified", modified)
-        .put("quality", encoding.quality.name).put("rate", encoding.sampleRate?.name).put("channels", encoding.channels?.name)
+        .put("audio", encoding.toJson())
         .put("template", template).put("folder", folder?.uri?.toString()).put("folderName", folder?.name)
-        .put("preserve", preserveDate).put("edit", edit?.let { timeline ->
-            JSONObject().put("duration", timeline.duration).put("start", timeline.window.start).put("end", timeline.window.end)
-                .put("cuts", JSONArray(timeline.cuts.map { JSONArray(listOf(it.start, it.end)) }))
-        }).put("tracks", JSONArray(tracks.map { track ->
+        .put("preserve", preserveDate).put("edit", edit?.toJson()).put("tracks", JSONArray(tracks.map { track ->
             JSONObject().put("index", track.index).put("number", track.number).put("format", track.format.name)
                 .put("whole", track.copy == TimelineCopyPlan.WholeFile)
                 .put("copy", (track.copy as? TimelineCopyPlan.Cut)?.let { plan ->
@@ -209,10 +218,7 @@ internal data class AudioBatch(
 
     companion object {
         fun fromJson(json: JSONObject): AudioBatch {
-            val edit = json.optJSONObject("edit")?.let { data ->
-                TimelineEdit(data.getLong("duration"), MediaRange(data.getLong("start"), data.getLong("end")),
-                    data.getJSONArray("cuts").readPairs { start, end -> MediaRange(start, end) })
-            }
+            val edit = json.optJSONObject("edit")?.readTimeline()
             val array = json.getJSONArray("tracks")
             val tracks = (0 until array.length()).map { index ->
                 val track = array.getJSONObject(index)
@@ -221,9 +227,7 @@ internal data class AudioBatch(
                     else cut?.let { TimelineCopyPlan.Cut(it, 0, 0) }
                 BatchTrack(track.getInt("index"), track.getInt("number"), AudioFormat.valueOf(track.getString("format")), plan)
             }
-            val encoding = AudioEncoding(AudioQuality.valueOf(json.getString("quality")),
-                json.optString("rate").nonBlank()?.let(AppendSampleRate::valueOf),
-                json.optString("channels").nonBlank()?.let(AppendChannels::valueOf))
+            val encoding = (json.optJSONObject("audio") ?: json).readAudioEncoding()
             return AudioBatch(Uri.parse(json.getString("uri")), json.optLong("modified", -1L).takeIf { it >= 0 }, tracks, encoding,
                 json.getString("template"), json.optString("folder").nonBlank()?.let {
                     ExportFolder(Uri.parse(it), json.getString("folderName"))

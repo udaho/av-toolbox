@@ -83,10 +83,23 @@ internal data class AppendEncoding(
     val audioQuality: AudioQuality = AudioQuality.STANDARD,
     val sampleRate: AppendSampleRate = AppendSampleRate.RATE_48000,
     val channels: AppendChannels = AppendChannels.STEREO,
+    val effects: AudioEffects = AudioEffects(),
 )
 
 internal val AppendState.hasAudio: Boolean
     get() = kind == AppendKind.AUDIO || items.isEmpty() || items.any { it.tracks.isNotEmpty() }
+
+internal val AppendState.audioEffectsActive: Boolean
+    get() = hasAudio && encoding.effects.forDuration(appendDuration).requiresEncoding(items.size > 1)
+
+internal val AppendState.appendDuration: Long?
+    get() {
+        val durations = items.map { item ->
+            if (kind == AppendKind.AUDIO) item.tracks.firstOrNull()?.durationMillis ?: item.durationMillis
+            else item.videoStream?.allProperties?.optString("duration").toMillis() ?: item.durationMillis
+        }
+        return durations.filterNotNull().sum().takeIf { durations.none { it == null } && it > 0 }
+    }
 
 internal val AppendState.usesOpus: Boolean
     get() = if (kind == AppendKind.VIDEO) encoding.videoAudio == AppendVideoAudio.OPUS else format == AudioFormat.OPUS

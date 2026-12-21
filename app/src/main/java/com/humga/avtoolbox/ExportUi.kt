@@ -37,9 +37,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 internal fun appendPlan(state: AppendState): ExportPlan {
-    val copy = appendCopyStreams(state) != null
-    val durations = state.items.map { it.durationMillis }
-    val millis = durations.filterNotNull().sum().takeIf { durations.none { it == null } && it > 0 }
+    val millis = state.appendDuration
+    val effects = state.encoding.effects.forDuration(millis).summary(joins = state.items.size > 1).takeIf { state.hasAudio }
+    val copy = effects == null && appendCopyStreams(state) != null
     val video = state.kind == AppendKind.VIDEO
     val format = if (video) state.videoFormat.label else state.format.label
     val estimate = when {
@@ -52,11 +52,12 @@ internal fun appendPlan(state: AppendState): ExportPlan {
         else -> state.encoding.audioQuality.bitrate * 1_000L
     }
     val largest = state.items.sumOf { it.info.size?.toLongOrNull() ?: 0 }
-    val reason = if (copy) "Keeps original encoded data when validation passes."
+    val method = effects ?: if (copy) "Keeps original encoded data when validation passes."
         else "The inputs’ stream settings or the output format require conversion."
     return ExportPlan("Append and save", PICK_LOCATION, listOf(OutputPlan(
-        state.target.name, format, millis, if (copy) TimelineCopyPlan.WholeFile else null, reason,
+        state.target.name, format, millis, if (copy) TimelineCopyPlan.WholeFile else null, method,
         estimateBytes(estimate, millis), largest.takeIf { it > 0 },
+        note = state.encoding.effects.durationNote(millis).takeIf { state.hasAudio },
     )))
 }
 
@@ -92,6 +93,7 @@ internal fun ExportSummary(plan: ExportPlan, dismiss: () -> Unit, confirm: (Bool
                     HorizontalDivider(color = Line)
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(output.name, color = Paper, style = MaterialTheme.typography.titleSmall)
+                        output.sourceName?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                         val details = listOfNotNull(output.format, output.duration(copy)?.let(::exactTimestamp),
                             if (copy) "Stream copy" else "Re-encode")
                         Text(details.joinToString("  ·  "), color = Lilac, style = MaterialTheme.typography.bodySmall)
@@ -101,7 +103,12 @@ internal fun ExportSummary(plan: ExportPlan, dismiss: () -> Unit, confirm: (Bool
                             color = Warning, style = MaterialTheme.typography.bodySmall)
                         if (copy || output.copy == null) Text(output.reason, color = Muted,
                             style = MaterialTheme.typography.bodySmall)
+                        output.note?.let { Text(it, color = Muted, style = MaterialTheme.typography.bodySmall) }
                     }
+                }
+                if (plan.outputs.size > 1 && plan.outputs.map { it.name.lowercase() }.distinct().size < plan.outputs.size) {
+                    Text("The destination provider may add suffixes to repeated filenames.", color = Muted,
+                        style = MaterialTheme.typography.bodySmall)
                 }
                 lowSpace?.let { Text(it, color = Warning, style = MaterialTheme.typography.bodySmall) }
             }

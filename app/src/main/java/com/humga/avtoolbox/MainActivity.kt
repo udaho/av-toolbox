@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     private val model: StudioModel by viewModels()
     private val metadata: MetadataModel by viewModels()
     private val append: AppendModel by viewModels()
+    private val batch: BatchModel by viewModels()
     private var showExports by mutableStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -79,6 +80,7 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) model.importAudio(uri)
             }
             val appendPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), append::add)
+            val batchPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments(), batch::add)
             val coverPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) metadata.chooseArtwork(uri)
             }
@@ -110,6 +112,7 @@ class MainActivity : ComponentActivity() {
                     model = model,
                     metadata = metadata,
                     append = append,
+                    batch = batch,
                     showExports = showExports,
                     notificationsOff = notificationsOff,
                     enableNotifications = {
@@ -126,6 +129,7 @@ class MainActivity : ComponentActivity() {
                     },
                     chooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                     chooseAudio = { audioPicker.launch(arrayOf("audio/*", "application/ogg")) },
+                    chooseBatchVideos = { batchPicker.launch(arrayOf("video/*")) },
                     chooseAppendFiles = { kind -> appendPicker.launch(kind.mimeTypes.toTypedArray()) },
                     chooseAppendDestination = { target ->
                         launchDestination(target, onError = { append.save(null) }, launch = appendDestination::launch)

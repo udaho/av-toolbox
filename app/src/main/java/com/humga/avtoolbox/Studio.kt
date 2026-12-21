@@ -80,18 +80,20 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 
 private val CardShape = RoundedCornerShape(19.dp)
-private enum class StudioPage { EXTRACT, METADATA, SETTINGS, APPEND, ABOUT, EXPORTS }
+private enum class StudioPage { EXTRACT, METADATA, SETTINGS, APPEND, BATCH, ABOUT, EXPORTS }
 
 @Composable
 internal fun Studio(
     model: StudioModel,
     metadata: MetadataModel,
     append: AppendModel,
+    batch: BatchModel,
     showExports: Long,
     notificationsOff: Boolean,
     enableNotifications: () -> Unit,
     chooseVideo: () -> Unit,
     chooseAudio: () -> Unit,
+    chooseBatchVideos: () -> Unit,
     chooseAppendFiles: (AppendKind) -> Unit,
     chooseAppendDestination: (TagDestination) -> Unit,
     chooseAudioDestination: (TagDestination) -> Unit,
@@ -118,10 +120,13 @@ internal fun Studio(
         }
     }
     var aboutFrom by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
+    var settingsFrom by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
     var pendingTagFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     var closeFile by rememberSaveable { mutableStateOf(false) }
     var mediaInfo by rememberSaveable { mutableStateOf(false) }
     var renameTarget by rememberSaveable { mutableStateOf<String?>(null) }
+    var showPresets by rememberSaveable { mutableStateOf(false) }
+    var discardDraft by rememberSaveable { mutableStateOf<Uri?>(null) }
     val scroll = rememberScrollState()
     val recentSnackbar = remember { SnackbarHostState() }
     LaunchedEffect(model.recentRemoval) {
@@ -137,6 +142,8 @@ internal fun Studio(
             mediaInfo = false
             renameTarget = null
             pendingTagFile = null
+            showPresets = false
+            discardDraft = null
             model.openExternalMedia()
         }
     }
@@ -144,12 +151,17 @@ internal fun Studio(
         page = when (page) {
             StudioPage.ABOUT -> aboutFrom
             StudioPage.EXPORTS -> historyFrom
+            StudioPage.SETTINGS -> settingsFrom
             else -> StudioPage.EXTRACT
         }
     }
     val openHistory = {
         historyFrom = page
         page = StudioPage.EXPORTS
+    }
+    val openSettings = {
+        settingsFrom = page
+        page = StudioPage.SETTINGS
     }
     val currentUri = state.source?.uri
     LaunchedEffect(currentUri) { scroll.scrollTo(0) }
@@ -177,7 +189,7 @@ internal fun Studio(
                 tagsEnabled = !state.busy &&
                     (!metadata.state.busy || currentUri == null || currentUri == metadata.state.source?.uri),
                 openTags = { openTagEditor(currentUri) },
-                openSettings = { page = StudioPage.SETTINGS },
+                openSettings = openSettings,
                 openHistory = openHistory,
                 openAbout = {
                     aboutFrom = page
@@ -186,7 +198,7 @@ internal fun Studio(
                 goBack = goBack,
             )
             if (page == StudioPage.SETTINGS) {
-                StudioSettings(model, chooseFolder = { chooseFolder(false) })
+                StudioSettings(model, chooseFolder = { chooseFolder(false) }, openPresets = { showPresets = true })
             } else if (page == StudioPage.ABOUT) {
                 StudioAbout(state.utc, model::setUtc)
             } else if (page == StudioPage.METADATA) {
@@ -196,6 +208,8 @@ internal fun Studio(
             } else if (page == StudioPage.APPEND) {
                 AppendScreen(append, jobs.firstOrNull { it.id == append.state.lastExportId }, state.utc, chooseAppendFiles,
                     chooseAppendDestination, openOutput, shareOutputs) { openTagEditor(it.uri) }
+            } else if (page == StudioPage.BATCH) {
+                BatchScreen(batch, state.presets, state.defaultProfile, state.preserveModified, chooseBatchVideos, openSettings, openHistory)
             } else {
                 val source = state.source
                 val lastJob = jobs.firstOrNull { it.id == state.lastExportId }
@@ -210,10 +224,16 @@ internal fun Studio(
                     verticalArrangement = Arrangement.spacedBy(19.dp),
                 ) {
                     if (source == null) {
-                        ImportVideo(state.reading, chooseVideo, chooseAudio, openAppend = { page = StudioPage.APPEND })
+                        ImportVideo(state.reading, chooseVideo, chooseAudio, openAppend = { page = StudioPage.APPEND },
+                            openBatch = { page = StudioPage.BATCH })
                         state.error?.let { ErrorCard(it, model::clearError) }
+                        val recentUris = state.recentFiles.map { it.uri }.toSet()
+                        val otherDrafts = state.drafts.filterNot { it.uri in recentUris }
+                        if (otherDrafts.isNotEmpty()) {
+                            SavedDraftList(otherDrafts, !state.busy, model::openRecent) { discardDraft = it }
+                        }
                         if (state.recentFiles.isNotEmpty()) {
-                            RecentFileList(state.recentFiles, !state.busy, model::openRecent, model::removeRecent)
+                            RecentFileList(state.recentFiles, state.drafts.map { it.uri }.toSet(), !state.busy, model::openRecent, model::removeRecent)
                         }
                     } else {
                         SourceHeader(source, state.reading, !state.busy,
@@ -227,9 +247,13 @@ internal fun Studio(
                         )
                         state.error?.let { ErrorCard(it, model::clearError) }
                         key(source.uri) {
-                            VideoPreview(source, state.busy, state.edit, model::updateEdit, model::previewDuration)
+                            VideoPreview(source, state.busy, state.edit, model::updateEdit, model::previewDuration,
+                                state.undoEdits.isNotEmpty(), state.redoEdits.isNotEmpty(), model::undoEdit, model::redoEdit)
+                            val joins = (state.edit?.kept?.size ?: 0) > 1
+                            val editedMillis = state.edit?.takeIf { it.changed }?.kept?.sumOf { it.length }
                             if (state.hasVideoEdits) {
-                                val compatible = source.videoCopyStreams(state.videoEncoding.format) != null
+                                val effects = source.tracks.isNotEmpty() && state.videoEncoding.audio.effects.forDuration(editedMillis).requiresEncoding(joins)
+                                val compatible = !effects && source.videoCopyStreams(state.videoEncoding.format) != null
                                 val summary = if (compatible && state.preferVideoCopy) "Stream copy when possible" else "Re-encode video"
                                 EncodingCard("Video encoding", summary) {
                                     ExportMethod(compatible, state.preferVideoCopy, !state.busy, model::preferVideoCopy)
@@ -239,10 +263,14 @@ internal fun Studio(
                             }
                             if (source.hasVideo || source.tracks.size > 1) TrackList(source, state, model::toggle, model::toggleAll)
                             if (source.tracks.isNotEmpty()) {
-                                if (source.hasVideo) OutputOptions(state, model::setExtractionFormat, openSettings = { page = StudioPage.SETTINGS })
+                                if (source.hasVideo) OutputOptions(state, model::setExtractionFormat, openSettings, model::useDefaultExportLocation)
                                 else AudioFormatPicker(state.format, !state.busy, change = model::setFormat)
                                 val selected = source.tracks.filter { it.index in state.selected }
-                                val compatible = selected.any { audioCodecFitsCopy(it.codec, state.outputFormat(it)) }
+                                val compatible = selected.any { track ->
+                                    val length = editedMillis ?: track.durationMillis ?: source.durationMillis
+                                    audioCodecFitsCopy(track.codec, state.outputFormat(track)) &&
+                                        !state.audioEncoding.effects.forDuration(length).requiresEncoding(joins)
+                                }
                                 val formats = selected.map(state::outputFormat).distinct()
                                 val summary = if (compatible && state.preferAudioCopy) "Stream copy when possible" else "Re-encode audio"
                                 EncodingCard("Audio encoding", summary) {
@@ -250,6 +278,15 @@ internal fun Studio(
                                     AudioEncodingFields(state.audioEncoding, formats.singleOrNull(), !state.busy,
                                         defaults = formats.size > 1, sourceTracks = selected.ifEmpty { source.tracks },
                                         change = model::setAudioEncoding)
+                                }
+                            }
+                            Row {
+                                if (source.hasVideo && source.tracks.isNotEmpty()) {
+                                    TextButton(enabled = !state.busy, onClick = { showPresets = true }) { Text("Audio presets") }
+                                }
+                                val draftUri = state.draftAccessUri ?: source.uri
+                                if (state.drafts.any { it.uri == draftUri }) {
+                                    TextButton(enabled = !state.busy, onClick = { discardDraft = draftUri }) { Text("Discard draft") }
                                 }
                             }
                         }
@@ -264,7 +301,7 @@ internal fun Studio(
                         state,
                         start = {
                             if (!source.hasVideo) model.prepareExport(StudioExport.AUDIO)
-                            else if (state.folder == null && Build.VERSION.SDK_INT < 29) chooseFolder(true)
+                            else if (state.exportLocation.folder == null && Build.VERSION.SDK_INT < 29) chooseFolder(true)
                             else model.prepareExport(StudioExport.EXTRACT)
                         },
                         saveVideo = { model.prepareExport(StudioExport.VIDEO) },
@@ -274,6 +311,22 @@ internal fun Studio(
             }
         }
         SnackbarHost(recentSnackbar, Modifier.align(Alignment.BottomCenter).widthIn(max = 620.dp))
+    }
+    if (showPresets) {
+        val defaults = page == StudioPage.SETTINGS
+        PresetsDialog(state.presets, if (defaults) state.defaultProfile else state.audioProfile,
+            if (defaults) null else model::applyPreset, { model.savePreset(it, defaults) }, model::removePreset,
+            dismiss = { showPresets = false })
+    }
+    discardDraft?.let { uri ->
+        AlertDialog(onDismissRequest = { discardDraft = null }, title = { Text("Discard this draft?") },
+            text = { Text("This clears the timeline, its undo history, and the export choices saved for this file.") },
+            confirmButton = {
+                Button(onClick = {
+                    model.discardDraft(uri)
+                    discardDraft = null
+                }) { Text("Discard draft") }
+            }, dismissButton = { TextButton(onClick = { discardDraft = null }) { Text("Keep draft") } })
     }
     if (closeFile && state.source != null) {
         AlertDialog(
@@ -372,30 +425,57 @@ private fun RenameFileDialog(
 }
 
 @Composable
-private fun RecentFileList(files: List<RecentFile>, enabled: Boolean, open: (Uri) -> Unit, remove: (Uri) -> Unit) {
+private fun RecentFileList(files: List<RecentFile>, drafts: Set<Uri>, enabled: Boolean, open: (Uri) -> Unit, remove: (Uri) -> Unit) {
+    FileList("Recent files") {
+        files.forEachIndexed { index, file ->
+            if (index > 0) HorizontalDivider(color = Line)
+            FileListRow(file.name, file.hasVideo, file.uri in drafts, enabled, "Remove ${file.name} from recent files",
+                { open(file.uri) }, { remove(file.uri) })
+        }
+    }
+}
+
+@Composable
+private fun SavedDraftList(drafts: List<SavedDraft>, enabled: Boolean, open: (Uri) -> Unit, discard: (Uri) -> Unit) {
+    FileList("Saved drafts") {
+        drafts.forEachIndexed { index, draft ->
+            if (index > 0) HorizontalDivider(color = Line)
+            FileListRow(draft.name, draft.hasVideo, true, enabled, "Discard draft for ${draft.name}",
+                { open(draft.uri) }, { discard(draft.uri) })
+        }
+    }
+}
+
+@Composable
+private fun FileList(title: String, content: @Composable () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-        Text("Recent files", Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
-        Column(Modifier.fillMaxWidth().card()) {
-            files.forEachIndexed { index, file ->
-                if (index > 0) HorizontalDivider(color = Line)
-                Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(
-                        Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable(role = Role.Button, enabled = enabled) {
-                            open(file.uri)
-                        }.heightIn(min = 58.dp).padding(horizontal = 7.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Glyph(if (file.hasVideo) Mark.VIDEO else Mark.WAVE, Lilac, 19.dp)
-                        Text(file.name, Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                    IconButton(enabled = enabled, onClick = { remove(file.uri) }) {
-                        Glyph(Mark.CLOSE, Muted, 16.dp, "Remove ${file.name} from recent files")
-                    }
-                }
+        Text(title, Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
+        Column(Modifier.fillMaxWidth().card()) { content() }
+    }
+}
+
+@Composable
+private fun FileListRow(
+    name: String,
+    hasVideo: Boolean,
+    resume: Boolean,
+    enabled: Boolean,
+    removeLabel: String,
+    open: () -> Unit,
+    remove: () -> Unit,
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable(role = Role.Button, enabled = enabled,
+            onClickLabel = if (resume) "Resume editing $name" else "Open $name", onClick = open)
+            .heightIn(min = 58.dp).padding(horizontal = 7.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Glyph(if (hasVideo) Mark.VIDEO else Mark.WAVE, Lilac, 19.dp)
+            Column(Modifier.weight(1f)) {
+                Text(name, color = Paper, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (resume) Text("Resume editing", color = Lilac, style = MaterialTheme.typography.labelMedium)
             }
         }
+        IconButton(enabled = enabled, onClick = remove) { Glyph(Mark.CLOSE, Muted, 16.dp, removeLabel) }
     }
 }
 
@@ -420,12 +500,13 @@ private fun StudioBar(
                 StudioPage.SETTINGS -> "Settings"
                 StudioPage.METADATA -> "Metadata"
                 StudioPage.APPEND -> "Append files"
+                StudioPage.BATCH -> "Batch extraction"
                 StudioPage.ABOUT -> "About"
                 StudioPage.EXPORTS -> "Export history"
                 StudioPage.EXTRACT -> "AVToolbox"
             }
             Text(title, color = Paper, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
-            if (page == StudioPage.APPEND) {
+            if (page == StudioPage.APPEND || page == StudioPage.BATCH) {
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = openHistory) { Glyph(Mark.DOWNLOAD, Lilac, 19.dp, "Export history") }
             }
@@ -459,8 +540,9 @@ private fun StudioBar(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ImportVideo(reading: Boolean, chooseVideo: () -> Unit, chooseAudio: () -> Unit, openAppend: () -> Unit) {
+private fun ImportVideo(reading: Boolean, chooseVideo: () -> Unit, chooseAudio: () -> Unit, openAppend: () -> Unit, openBatch: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(17.dp)) {
         Spacer(Modifier.height(2.dp))
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -477,9 +559,10 @@ private fun ImportVideo(reading: Boolean, chooseVideo: () -> Unit, chooseAudio: 
             working = reading,
             onClick = chooseVideo,
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
             TextButton(onClick = chooseAudio, enabled = !reading) { Text("Choose audio") }
             TextButton(onClick = openAppend, enabled = !reading) { Text("Append files") }
+            TextButton(onClick = openBatch, enabled = !reading) { Text("Batch extract") }
         }
         Row(
             Modifier.fillMaxWidth(),
@@ -651,7 +734,7 @@ private fun TrackList(
 }
 
 @Composable
-private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Unit, openSettings: () -> Unit) {
+private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Unit, openSettings: () -> Unit, resetLocation: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Output format", Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
         MediaOption("Audio format", state.extractionFormat, listOf(null) + AudioFormat.entries, { it?.label ?: "Match source" },
@@ -659,7 +742,7 @@ private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Un
         val source = state.source
         val firstTrack = source?.tracks?.firstOrNull { it.index in state.selected }
         val previewName = if (source != null && firstTrack != null) {
-            exportName(state.filenameTemplate, source.name, firstTrack.number, firstTrack.language, state.outputFormat(firstTrack).extension)
+            exportName(state.exportLocation.template, source.name, firstTrack.number, firstTrack.language, state.outputFormat(firstTrack).extension)
         } else null
         Row(
             Modifier.fillMaxWidth().card().clickable(enabled = !state.busy, onClickLabel = "Edit export settings", onClick = openSettings)
@@ -669,13 +752,16 @@ private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Un
         ) {
             Glyph(Mark.FOLDER, Lilac, 20.dp)
             Column(Modifier.weight(1f)) {
-                Text(state.folderName, color = Paper, style = MaterialTheme.typography.labelLarge)
+                Text(state.exportFolderName, color = Paper, style = MaterialTheme.typography.labelLarge)
                 if (previewName != null) {
                     Text(previewName, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodySmall)
                 }
             }
             Glyph(Mark.SETTINGS, Lilac, 17.dp)
+        }
+        if (state.locationOverride != null) {
+            TextButton(onClick = resetLocation, enabled = !state.busy) { Text("Use default naming and folder") }
         }
     }
 }

@@ -34,7 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 @Composable
-internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
+internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit, openPresets: () -> Unit) {
     val state = model.state
     var editTemplate by rememberSaveable { mutableStateOf(false) }
     val demo = state.source
@@ -62,6 +62,7 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
             VideoEditEncodingFields(state.defaultVideoEncoding, model.videoEncoders, hasAudio = true,
                 enabled = !state.busy, source = demo, change = model::setDefaultVideoEncoding)
         }
+        TextButton(enabled = !state.busy, onClick = openPresets) { Text("Audio presets") }
         SettingsHeading("File dates")
         Column(Modifier.fillMaxWidth().card().padding(horizontal = 13.dp, vertical = 6.dp)) {
             Text("Display time zone", color = Paper, style = MaterialTheme.typography.titleMedium)

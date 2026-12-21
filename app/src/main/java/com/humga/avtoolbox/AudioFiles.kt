@@ -67,6 +67,7 @@ internal data class AudioEncoding(
     val quality: AudioQuality = AudioQuality.STANDARD,
     val sampleRate: AppendSampleRate? = null,
     val channels: AppendChannels? = null,
+    val effects: AudioEffects = AudioEffects(),
 )
 
 internal fun opusSurroundArgs(channels: Int, stream: String = ""): List<String> {
@@ -304,7 +305,10 @@ internal class AudioFiles(private val context: Context) {
         cancellation: ExportCancellation,
         onProgress: (Double) -> Unit,
     ): Boolean {
-        if (copyPlan != null) {
+        val ranges = edit?.takeIf { it.changed }?.kept
+        val duration = ranges?.sumOf { it.length } ?: track.durationMillis ?: source.durationMillis
+        val effects = encoding.effects.forDuration(duration)
+        if (copyPlan != null && !effects.requiresEncoding((ranges?.size ?: 0) > 1)) {
             val stream = source.info.streams.orEmpty().firstOrNull { it.index?.toInt() == track.index }
             if (stream != null && audioCodecFitsCopy(stream.codec, format)) {
                 val copied = streamCopy.render(source, listOf(stream), copyPlan, format.muxer, temp, cancellation, onProgress) { args, input ->
@@ -315,12 +319,26 @@ internal class AudioFiles(private val context: Context) {
             }
         }
         val args = inputArgs(access.inputParameter(source.uri), "saf")
-        if (edit?.changed == true) {
-            val ranges = edit.kept
+        val quality = encoding.quality
+        val channels = encoding.channels?.count ?: track.channels ?: 2
+        val mix = if (format == AudioFormat.MP3 && channels > 2) AppendChannels.STEREO else encoding.channels
+        val sampleRate = when {
+            format == AudioFormat.OPUS -> 48_000
+            encoding.sampleRate != null -> encoding.sampleRate.hz
+            format == AudioFormat.MP3 && (track.sampleRate ?: 44_100) < 32_000 && quality.bitrate > 160 -> 44_100
+            else -> null
+        }
+        val filterRate = sampleRate ?: track.sampleRate ?: 48_000
+        if (ranges != null) {
             if (ranges.isEmpty()) throw IOException("No audio remains inside the selected range")
-            args += listOf("-filter_complex", audioCutGraph(track.index, ranges), "-map", "[edited]")
+            args += listOf("-filter_complex", audioCutGraph(track.index, ranges, effects, filterRate, mix), "-map", "[edited]")
         } else {
             args += listOf("-map", "0:${track.index}")
+            val normalize = effects.loudness.filters(filterRate, duration, mix)
+            if (normalize.isNotEmpty()) {
+                val align = listOf("asetpts=PTS-STARTPTS", "aresample=$filterRate:async=1:first_pts=0")
+                args += listOf("-af", (align + normalize).joinToString(","))
+            }
         }
         args += listOf(
             "-abort_on", "empty_output+empty_output_stream",
@@ -329,24 +347,12 @@ internal class AudioFiles(private val context: Context) {
             "-c:a", format.encoder,
         )
         addInheritedTags(args, source, track, format, cancellation)
-        val quality = encoding.quality
         if (format == AudioFormat.VORBIS) {
             args += listOf("-q:a", quality.vorbisQuality.toString())
         } else if (format == AudioFormat.MP3 || format == AudioFormat.OPUS || format == AudioFormat.AAC) {
             args += listOf("-b:a", "${quality.bitrate}k")
         }
-        val channels = encoding.channels?.count ?: track.channels ?: 2
-        if (format == AudioFormat.MP3 && channels > 2) {
-            args += listOf("-ac", "2")
-        } else if (encoding.channels != null) {
-            args += listOf("-ac", channels.toString())
-        }
-        val sampleRate = when {
-            format == AudioFormat.OPUS -> 48_000
-            encoding.sampleRate != null -> encoding.sampleRate.hz
-            format == AudioFormat.MP3 && (track.sampleRate ?: 44_100) < 32_000 && quality.bitrate > 160 -> 44_100
-            else -> null
-        }
+        mix?.let { args += listOf("-ac", it.count.toString()) }
         sampleRate?.let { args += listOf("-ar", it.toString()) }
         if (format == AudioFormat.OPUS) args += opusSurroundArgs(channels)
         args += listOf("-f", format.muxer, temp.absolutePath)

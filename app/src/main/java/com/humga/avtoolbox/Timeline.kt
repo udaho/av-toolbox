@@ -65,18 +65,30 @@ internal fun exactTimestamp(time: Long): String = String.format(
 
 internal fun ffmpegTime(time: Long): String = BigDecimal.valueOf(time, 3).toPlainString()
 
-internal fun audioCutGraph(track: Int, ranges: List<MediaRange>): String {
+internal fun audioCutGraph(track: Int, ranges: List<MediaRange>, effects: AudioEffects, rate: Int, mix: AppendChannels?): String {
     val graph = mutableListOf<String>()
+    val normalize = effects.loudness.filters(rate, ranges.sumOf { it.length }, mix)
+    val finalLabel = if (normalize.isEmpty()) "edited" else "joined"
+    val align = normalize.isNotEmpty() || (effects.fade != JoinFade.OFF && ranges.size > 1)
+    val input = if (align) {
+        val end = ffmpegTime(ranges.last().end)
+        "[0:$track]aresample=$rate:async=1:first_pts=0,apad=whole_dur=$end"
+    } else "[0:$track]"
     if (ranges.size > 1) {
-        graph += "[0:$track]asplit=${ranges.size}" + ranges.indices.joinToString("") { "[in$it]" }
+        val separator = if (align) "," else ""
+        graph += "$input${separator}asplit=${ranges.size}" + ranges.indices.joinToString("") { "[in$it]" }
     }
     ranges.forEachIndexed { index, range ->
-        val input = if (ranges.size == 1) "[0:$track]" else "[in$index]"
-        val output = if (ranges.size == 1) "[edited]" else "[part$index]"
-        graph += "${input}atrim=start=${ffmpegTime(range.start)}:end=${ffmpegTime(range.end)},asetpts=PTS-STARTPTS$output"
+        val segment = if (ranges.size == 1) input else "[in$index]"
+        val output = if (ranges.size == 1) "[$finalLabel]" else "[part$index]"
+        val filters = listOf("atrim=start=${ffmpegTime(range.start)}:end=${ffmpegTime(range.end)}", "asetpts=PTS-STARTPTS") +
+            effects.fade.filters(range.length, index, ranges.size)
+        val separator = if (ranges.size == 1 && align) "," else ""
+        graph += segment + separator + filters.joinToString(",") + output
     }
     if (ranges.size > 1) {
-        graph += ranges.indices.joinToString("") { "[part$it]" } + "concat=n=${ranges.size}:v=0:a=1[edited]"
+        graph += ranges.indices.joinToString("") { "[part$it]" } + "concat=n=${ranges.size}:v=0:a=1[$finalLabel]"
     }
+    if (normalize.isNotEmpty()) graph += "[$finalLabel]" + normalize.joinToString(",") + "[edited]"
     return graph.joinToString(";")
 }

@@ -29,6 +29,45 @@ import kotlin.coroutines.suspendCoroutine
 import kotlin.math.roundToLong
 
 internal class MediaAccess(private val context: Context) {
+    fun documentIdentity(uri: Uri): Uri {
+        val authority = uri.authority ?: return uri
+        val media = mediaStoreUri(uri)
+        if (media != null) {
+            val id = media.lastPathSegment?.toLongOrNull()
+            val volume = media.pathSegments.firstOrNull()
+            if (id != null && volume != null) {
+                return MediaStore.Files.getContentUri(if (volume == "internal") volume else "external", id)
+            }
+        }
+        if (!DocumentsContract.isDocumentUri(context, uri)) return uri
+        return DocumentsContract.buildDocumentUri(authority, DocumentsContract.getDocumentId(uri))
+    }
+
+    private fun mediaStoreUri(uri: Uri): Uri? {
+        if (uri.authority == MediaStore.AUTHORITY) return uri
+        val supported = uri.authority == "com.android.externalstorage.documents" ||
+            (Build.VERSION.SDK_INT >= 31 && uri.authority == "com.android.providers.media.documents")
+        return if (Build.VERSION.SDK_INT >= 29 && supported) {
+            try {
+                MediaStore.getMediaUri(context, uri)
+            } catch (ex: RuntimeException) {
+                Log.d(LOG_TAG, "Checking the MediaStore identity of $uri", ex)
+                null
+            }
+        } else null
+    }
+
+    fun isOwnedMedia(uri: Uri): Boolean {
+        if (Build.VERSION.SDK_INT < 29 || uri.authority != MediaStore.AUTHORITY) return false
+        return try {
+            context.contentResolver.query(uri, arrayOf(MediaStore.MediaColumns.OWNER_PACKAGE_NAME), null, null, null)
+                ?.use { it.moveToFirst() && it.getString(0) == context.packageName } == true
+        } catch (ex: RuntimeException) {
+            Log.d(LOG_TAG, "Checking ownership of $uri", ex)
+            false
+        }
+    }
+
     fun displayName(uri: Uri): String? = context.contentResolver
         .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
         ?.use { cursor ->
@@ -103,14 +142,7 @@ internal class MediaAccess(private val context: Context) {
             val resolver = context.contentResolver
             val set = resolver.openFileDescriptor(uri, "rw")?.use { it.setModified(millis) } == true
             if (set) return true
-            val mediaUri = when {
-                uri.authority == MediaStore.AUTHORITY -> uri
-                Build.VERSION.SDK_INT >= 29 && uri.authority == "com.android.externalstorage.documents" ->
-                    MediaStore.getMediaUri(context, uri)
-                Build.VERSION.SDK_INT >= 31 && uri.authority == "com.android.providers.media.documents" ->
-                    MediaStore.getMediaUri(context, uri)
-                else -> null
-            } ?: return false
+            val mediaUri = mediaStoreUri(uri) ?: return false
             val path = resolver.query(mediaUri, arrayOf(MediaStore.MediaColumns.DATA), null, null, null)?.use {
                 if (it.moveToFirst()) it.getString(0) else null
             }

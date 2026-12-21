@@ -86,6 +86,17 @@ internal fun AudioEncodingFields(
     MediaOption("Channels", encoding.channels, listOf(null) + AppendChannels.entries, { it?.label ?: sourceChannels }, enabled) {
         change(encoding.copy(channels = it))
     }
+    AudioEffectFields(encoding.effects, enabled) { change(encoding.copy(effects = it)) }
+}
+
+@Composable
+internal fun AudioEffectFields(effects: AudioEffects, enabled: Boolean, change: (AudioEffects) -> Unit) {
+    MediaOption("Fades at joins", effects.fade, JoinFade.entries, JoinFade::label, enabled) {
+        change(effects.copy(fade = it))
+    }
+    MediaOption("Normalize loudness", effects.loudness, LoudnessTarget.entries, LoudnessTarget::label, enabled) {
+        change(effects.copy(loudness = it))
+    }
 }
 
 @Composable

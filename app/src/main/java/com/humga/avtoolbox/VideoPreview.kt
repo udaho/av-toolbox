@@ -86,6 +86,10 @@ internal fun VideoPreview(
     edit: TimelineEdit?,
     updateEdit: (TimelineEdit) -> Unit,
     onDuration: (Long) -> Unit,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    undo: () -> Unit,
+    redo: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -402,6 +406,7 @@ internal fun VideoPreview(
             val waveformStream = choices.firstOrNull { it.selected }?.streamIndex ?: source.tracks.firstOrNull()?.index
             val frameStep = if (source.hasVideo && ready && !stepping && player.isCurrentMediaItemSeekable) ::step else null
             TimelineEditor(source, waveformStream, edit, position, !exportActive, updateEdit,
+                canUndo = canUndo, canRedo = canRedo, undo = undo, redo = redo,
                 previewEdited = previewEdits && kept.isNotEmpty() && loopRanges.isEmpty(),
                 togglePreview = {
                     previewEdits = loopRanges.isNotEmpty() || !previewEdits

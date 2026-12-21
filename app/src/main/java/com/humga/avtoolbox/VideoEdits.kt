@@ -49,7 +49,9 @@ internal class VideoEdits(context: Context) {
             staged = temp
             val date = source.modified.takeIf { preserveModified }
             val streams = source.videoCopyStreams(encoding.format)
-            if (copyPlan != null && streams != null) {
+            val effects = encoding.audio.effects.forDuration(edit.kept.sumOf { it.length })
+            val effectsActive = source.tracks.isNotEmpty() && effects.requiresEncoding(edit.kept.size > 1)
+            if (copyPlan != null && streams != null && !effectsActive) {
                 val duration = copyPlan.kept.sumOf { it.lengthUs } / 1000.0
                 val copied = streamCopy.render(source, streams, copyPlan, encoding.format.muxer, temp, token,
                     onProgress = { time -> onProgress((time / duration).toFloat().coerceIn(0f, .99f)) }) { args, _ ->
@@ -64,7 +66,7 @@ internal class VideoEdits(context: Context) {
             val fps = frameRateValue(geometry.fps) ?: 30.0
             val ranges = videoFrameRanges(edit.kept, fps)
             val duration = (ranges.sumOf { it.end - it.start } / fps * 1000).roundToLong().coerceAtLeast(1)
-            val graph = videoEditGraph(source, geometry, fps, ranges, encoding)
+            val graph = videoEditGraph(source, geometry, fps, ranges, encoding, effects)
             val automaticCodec = if (AppendVideoCodec.H264.available(encoding.format, deviceVideoEncoders())) {
                 AppendVideoCodec.H264
             } else AppendVideoCodec.MPEG4
@@ -174,6 +176,7 @@ private fun videoEditGraph(
     fps: Double,
     ranges: List<VideoFrameRange>,
     encoding: VideoEditEncoding,
+    effects: AudioEffects,
 ): String {
     val graph = mutableListOf<String>()
     val videoStream = source.videoStream ?: throw IOException("The source has no video stream")
@@ -182,35 +185,47 @@ private fun videoEditGraph(
     val video = "[0:${videoStream.index}]${fitVideo(geometry)},${pixelFormat}fps=${geometry.fps}:start_time=0," +
         "tpad=stop_mode=clone:stop_duration=$end"
     graph += splitEditInput(video, "v", "split", ranges.size)
+    val audioRates = source.tracks.map { track ->
+        if (encoding.audioCodec == AppendVideoAudio.OPUS) 48_000 else encoding.audio.sampleRate?.hz ?: track.sampleRate ?: 48_000
+    }
+    val audioLabel = if (effects.loudness == LoudnessTarget.OFF) "audio" else "joinedAudio"
     for ((index, track) in source.tracks.withIndex()) {
         // Align audio to the source timeline before splitting. This also keeps delayed
         // and shorter tracks aligned to segments where they contain silence.
-        val sampleRate = if (encoding.audioCodec == AppendVideoAudio.OPUS) 48_000
-            else encoding.audio.sampleRate?.hz ?: track.sampleRate ?: 48_000
+        val sampleRate = audioRates[index]
         val audio = "[0:${track.index}]aresample=$sampleRate:async=1:first_pts=0,apad=whole_dur=$end"
         graph += splitEditInput(audio, "a${index}_", "asplit", ranges.size)
     }
     for ((index, range) in ranges.withIndex()) {
         val videoLabel = if (ranges.size == 1) "video" else "video$index"
         graph += "[v$index]trim=start_frame=${range.start}:end_frame=${range.end},setpts=PTS-STARTPTS[$videoLabel]"
+        val length = ((range.end - range.start) / fps * 1_000).roundToLong()
         for (track in source.tracks.indices) {
-            val output = if (ranges.size == 1) "audio$track" else "audio${track}_$index"
-            graph += "[a${track}_$index]atrim=start=${frameTime(range.start, fps)}:end=${frameTime(range.end, fps)}," +
-                "asetpts=PTS-STARTPTS[$output]"
+            val output = if (ranges.size == 1) "$audioLabel$track" else "partAudio${track}_$index"
+            val filters = listOf("atrim=start=${frameTime(range.start, fps)}:end=${frameTime(range.end, fps)}", "asetpts=PTS-STARTPTS") +
+                effects.fade.filters(length, index, ranges.size)
+            graph += "[a${track}_$index]" + filters.joinToString(",") + "[$output]"
         }
     }
     if (ranges.size > 1) {
         val segments = buildString {
             for (index in ranges.indices) {
                 append("[video$index]")
-                for (track in source.tracks.indices) append("[audio${track}_$index]")
+                for (track in source.tracks.indices) append("[partAudio${track}_$index]")
             }
         }
-        val audio = source.tracks.indices.joinToString("") { "[audio$it]" }
+        val audio = source.tracks.indices.joinToString("") { "[$audioLabel$it]" }
         graph += "${segments}concat=n=${ranges.size}:v=1:a=${source.tracks.size}[joined]$audio"
         // With no audio, concat can give adjacent segments the same timestamp when a
         // kept segment contains a single frame. Number the frames at the chosen cadence.
         graph += "[joined]settb=expr=1/(${geometry.fps}),setpts=N[video]"
+    }
+    if (effects.loudness != LoudnessTarget.OFF) {
+        val duration = (ranges.sumOf { it.end - it.start } / fps * 1_000).roundToLong()
+        for (track in source.tracks.indices) {
+            val filters = effects.loudness.filters(audioRates[track], duration, encoding.audio.channels)
+            graph += "[$audioLabel$track]" + filters.joinToString(",") + "[audio$track]"
+        }
     }
     return graph.joinToString(";")
 }

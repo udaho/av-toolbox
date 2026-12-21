@@ -176,7 +176,7 @@ private class AppendProcessor(context: Context) {
             val total = durations.sum().takeIf { durations.size == sources.size && it > 0 }
             val staged = File.createTempFile("joining-", ".${target.name.substringAfterLast('.')}", cache)
             temp = staged
-            val copyStreams = if (allowCopy) appendCopyStreams(current) else null
+            val copyStreams = if (allowCopy && !current.audioEffectsActive) appendCopyStreams(current) else null
             val copied = copyStreams != null && tryCopy(current, inputs, copyStreams, staged, token, total, update)
             if (!copied) {
                 encode(current, inputs, staged, token, total, update)
@@ -388,6 +388,7 @@ private fun appendGraph(settings: AppendState, audioCount: Int, geometry: VideoG
     val video = geometry != null
     val sampleRate = settings.sampleRate
     val layout = settings.encoding.channels.layout
+    val effects = settings.encoding.effects.forDuration(settings.appendDuration)
     val pixelFormat = if (settings.encoding.videoCodec == AppendVideoCodec.FFV1) "" else "format=yuv420p,"
     val graph = mutableListOf<String>()
     val segments = StringBuilder()
@@ -411,21 +412,32 @@ private fun appendGraph(settings: AppendState, audioCount: Int, geometry: VideoG
                 if (duration == null) throw MetadataError("A silent video needs a known duration to append with audio.")
                 "anullsrc=r=$sampleRate:cl=$layout,atrim=duration=${ffmpegTime(duration)}"
             } else {
-                val resample = if (video) {
-                    "asetpts=PTS-(${ffmpegTime(videoOffset)})/TB,aresample=$sampleRate:async=1:first_pts=0"
-                } else {
-                    "aresample=$sampleRate"
+                val resample = when {
+                    video -> "asetpts=PTS-(${ffmpegTime(videoOffset)})/TB,aresample=$sampleRate:async=1:first_pts=0"
+                    settings.audioEffectsActive -> "asetpts=PTS-STARTPTS,aresample=$sampleRate:async=1:first_pts=0"
+                    else -> "aresample=$sampleRate"
                 }
                 val fit = if (duration != null) ",apad,atrim=duration=${ffmpegTime(duration)}" else ""
                 "[$i:${stream.index}]$resample,aformat=channel_layouts=$layout$fit"
             }
-            graph += "$filters,asetpts=PTS-STARTPTS[a${i}_$track]"
+            val clipLength = duration ?: stream?.durationMillis ?: source.durationMillis
+            if (effects.fade != JoinFade.OFF && clipLength == null) {
+                throw MetadataError("Join fades need a known duration for every input. Turn off fades to append these files.")
+            }
+            val fades = clipLength?.let { effects.fade.filters(it, i, settings.items.size) }.orEmpty()
+            val audioFilters = listOf(filters, "asetpts=PTS-STARTPTS") + fades
+            graph += audioFilters.joinToString(",") + "[a${i}_$track]"
             segments.append("[a${i}_$track]")
         }
     }
     val videoLabel = if (video) "[video]" else ""
-    val audioLabels = (0 until audioCount).joinToString("") { "[audio$it]" }
+    val normalize = effects.loudness.filters(sampleRate, settings.appendDuration)
+    val label = if (normalize.isEmpty()) "audio" else "joinedAudio"
+    val audioLabels = (0 until audioCount).joinToString("") { "[$label$it]" }
     graph += "${segments}concat=n=${settings.items.size}:v=${if (video) 1 else 0}:" +
         "a=$audioCount$videoLabel$audioLabels"
+    if (normalize.isNotEmpty()) {
+        for (track in 0 until audioCount) graph += "[$label$track]" + normalize.joinToString(",") + "[audio$track]"
+    }
     return graph.joinToString(";")
 }

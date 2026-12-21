@@ -34,7 +34,7 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         val pending = pendingGrants()
         for (key in pending.keys().asSequence().toList()) {
             val uri = Uri.parse(key)
-            if (uri in openFiles || uri in historyReferences()) continue
+            if (uri in openFiles || uri in durableReferences()) continue
             val flags = pending.remove(key) as? Int ?: continue
             if (entries.none { it.uri == uri }) dropAccess(uri, flags)
         }
@@ -110,13 +110,24 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         if (flags != 0) deferGrant(uri, flags)
     }
 
+    fun ensurePersistentRead(uri: Uri): Boolean {
+        if (uri.scheme != ContentResolver.SCHEME_CONTENT) return false
+        val granted = keepAccess(uri, READ_GRANT)
+        if (granted != 0) deferGrant(uri, granted)
+        if (persistedGrants(uri) and READ_GRANT != 0) return true
+        if (!DocumentsContract.isTreeUri(uri)) return false
+        val provider = uri.authority ?: return false
+        val tree = DocumentsContract.buildTreeDocumentUri(provider, DocumentsContract.getTreeDocumentId(uri))
+        return persistedGrants(tree) and READ_GRANT != 0
+    }
+
     fun release(uri: Uri) {
         val remaining = (openFiles[uri] ?: return) - 1
         if (remaining > 0) {
             openFiles[uri] = remaining
         } else {
             openFiles.remove(uri)
-            if (uri !in historyReferences()) {
+            if (uri !in durableReferences()) {
                 val flags = reclaimGrant(uri)
                 if (flags != 0) dropAccess(uri, flags)
             }
@@ -128,9 +139,14 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         val previous = historyReferences()
         if (references == previous) return
         preferences.edit().putStringSet(EXPORT_HISTORY_REFERENCES, references.map { it.toString() }.toSet()).apply()
+        releaseUnusedReferences(previous - references)
+    }
+
+    fun releaseUnusedReferences(candidates: Collection<Uri>) {
         val entries = load()
-        for (uri in previous - references) {
-            if (uri !in openFiles && entries.none { it.uri == uri }) {
+        val retained = durableReferences()
+        for (uri in candidates) {
+            if (uri !in openFiles && uri !in retained && entries.none { it.uri == uri }) {
                 val flags = reclaimGrant(uri)
                 if (flags != 0) dropAccess(uri, flags)
             }
@@ -140,6 +156,9 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
 
     private fun historyReferences(): Set<Uri> = preferences.getStringSet(EXPORT_HISTORY_REFERENCES, emptySet())
         .orEmpty().map(Uri::parse).toSet()
+
+    private fun durableReferences(): Set<Uri> = historyReferences() +
+        preferences.getStringSet(LIBRARY_REFERENCES, emptySet()).orEmpty().map(Uri::parse)
 
     fun retireExportFolder(uri: Uri) {
         val retired = preferences.getStringSet(RETIRED_EXPORT_FOLDERS, emptySet()).orEmpty()
@@ -188,7 +207,7 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
 
     private fun releaseGrant(entry: RecentFile) {
         if (entry.ownedGrants == 0) return
-        if (entry.uri in openFiles || entry.uri in historyReferences()) {
+        if (entry.uri in openFiles || entry.uri in durableReferences()) {
             deferGrant(entry.uri, entry.ownedGrants)
         } else dropAccess(entry.uri, entry.ownedGrants)
     }
@@ -203,7 +222,7 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
     private fun releaseUnusedFolders(entries: List<RecentFile>) {
         val retired = preferences.getStringSet(RETIRED_EXPORT_FOLDERS, emptySet()).orEmpty()
         if (retired.isEmpty()) return
-        val inUse = (entries.map { it.uri } + openFiles.keys + historyReferences()).mapNotNull { uri ->
+        val inUse = (entries.map { it.uri } + openFiles.keys + durableReferences()).mapNotNull { uri ->
             if (DocumentsContract.isTreeUri(uri)) {
                 uri.authority?.let { DocumentsContract.buildTreeDocumentUri(it, DocumentsContract.getTreeDocumentId(uri)).toString() }
             } else null
@@ -214,6 +233,7 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         releasable.forEach { dropAccess(Uri.parse(it), READ_GRANT or WRITE_GRANT) }
         preferences.edit().putStringSet(RETIRED_EXPORT_FOLDERS, retired - releasable.toSet()).apply()
     }
+
 
     private fun pendingGrants(): JSONObject = try {
         JSONObject(preferences.getString(PENDING_RECENT_GRANTS, "{}").orEmpty())
