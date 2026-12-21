@@ -41,6 +41,8 @@ internal fun TimelineEditor(
     position: Long,
     enabled: Boolean,
     update: (TimelineEdit) -> Unit,
+    previewEdited: Boolean,
+    togglePreview: () -> Unit,
     seek: (Long) -> Unit,
 ) {
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -68,6 +70,10 @@ internal fun TimelineEditor(
             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Hide trim" else "Trim & cut") }
         }
         if (!expanded) return@Column
+
+        if (edit.changed && kept.isNotEmpty()) {
+            FilterChip(selected = previewEdited, enabled = enabled, onClick = togglePreview, label = { Text("Preview edits") })
+        }
 
         Canvas(Modifier.fillMaxWidth().height(16.dp).padding(vertical = 4.dp)) {
             drawRoundRect(Muted.copy(alpha = 0.22f), cornerRadius = CornerRadius(4.dp.toPx()))

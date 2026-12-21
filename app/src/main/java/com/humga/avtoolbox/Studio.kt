@@ -11,10 +11,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +40,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -46,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -101,19 +108,28 @@ internal fun Studio(
     var pendingTagFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     var closeFile by rememberSaveable { mutableStateOf(false) }
     var mediaInfo by rememberSaveable { mutableStateOf(false) }
+    var renameTarget by rememberSaveable { mutableStateOf<String?>(null) }
     val scroll = rememberScrollState()
+    val recentSnackbar = remember { SnackbarHostState() }
+    LaunchedEffect(model.recentRemoval) {
+        val removed = model.recentRemoval ?: return@LaunchedEffect
+        val result = recentSnackbar.showSnackbar("Removed ${removed.file.name} from recent files",
+            actionLabel = "Undo", withDismissAction = true, duration = SnackbarDuration.Long)
+        model.finishRecentRemoval(removed, result == SnackbarResult.ActionPerformed)
+    }
     LaunchedEffect(model.externalMedia, state.busy) {
         if (model.externalMedia != null && !state.busy) {
             page = StudioPage.EXTRACT
             closeFile = false
             mediaInfo = false
+            renameTarget = null
             pendingTagFile = null
-            scroll.scrollTo(0)
             model.openExternalMedia()
         }
     }
     val goBack = { page = if (page == StudioPage.ABOUT) aboutFrom else StudioPage.EXTRACT }
     val currentUri = state.source?.uri
+    LaunchedEffect(currentUri) { scroll.scrollTo(0) }
     fun openTagEditor(uri: Uri?) {
         if (uri == null || uri == metadata.state.source?.uri) {
             page = StudioPage.METADATA
@@ -168,24 +184,44 @@ internal fun Studio(
                     if (source == null) {
                         ImportVideo(state.reading, chooseVideo, chooseAudio, openAppend = { page = StudioPage.APPEND })
                         state.error?.let { ErrorCard(it, model::clearError) }
+                        if (state.recentFiles.isNotEmpty()) {
+                            RecentFileList(state.recentFiles, !state.busy, model::openRecent, model::removeRecent)
+                        }
                     } else {
                         SourceHeader(source, state.reading, !state.busy,
-                            if (source.hasVideo) chooseVideo else chooseAudio, showInfo = { mediaInfo = true })
+                            if (source.hasVideo) chooseVideo else chooseAudio, showInfo = { mediaInfo = true },
+                            renameEnabled = !state.busy && metadata.state.recovery?.uri != source.uri &&
+                                (!metadata.state.busy || metadata.state.source?.uri != source.uri),
+                            rename = {
+                                model.clearRenameError()
+                                renameTarget = source.name
+                            },
+                        )
                         state.error?.let { ErrorCard(it, model::clearError) }
                         key(source.uri) {
                             VideoPreview(source, state.busy, state.edit, model::updateEdit, model::previewDuration)
                             if (state.hasVideoEdits) {
-                                EncodingCard("Video encoding") {
+                                val compatible = source.videoCopyStreams(state.videoEncoding.format) != null
+                                val summary = if (compatible && state.preferVideoCopy) "Stream copy when possible" else "Re-encode video"
+                                EncodingCard("Video encoding", summary) {
+                                    ExportMethod(compatible, state.preferVideoCopy, !state.busy, model::preferVideoCopy)
                                     VideoEditEncodingFields(state.videoEncoding, model.videoEncoders,
-                                        source.tracks.isNotEmpty(), !state.busy, model::setVideoEncoding)
+                                        source.tracks.isNotEmpty(), !state.busy, source, model::setVideoEncoding)
                                 }
                             }
                             if (source.hasVideo || source.tracks.size > 1) TrackList(source, state, model::toggle, model::toggleAll)
                             if (source.tracks.isNotEmpty()) {
-                                if (source.hasVideo) OutputOptions(state, model::setFormat, openSettings = { page = StudioPage.SETTINGS })
-                                else AudioFormatPicker(state.format, !state.busy, model::setFormat)
-                                EncodingCard("Audio encoding") {
-                                    AudioEncodingFields(state.audioEncoding, state.format, !state.busy, change = model::setAudioEncoding)
+                                if (source.hasVideo) OutputOptions(state, model::setExtractionFormat, openSettings = { page = StudioPage.SETTINGS })
+                                else AudioFormatPicker(state.format, !state.busy, change = model::setFormat)
+                                val selected = source.tracks.filter { it.index in state.selected }
+                                val compatible = selected.any { audioCodecFitsCopy(it.codec, state.outputFormat(it)) }
+                                val formats = selected.map(state::outputFormat).distinct()
+                                val summary = if (compatible && state.preferAudioCopy) "Stream copy when possible" else "Re-encode audio"
+                                EncodingCard("Audio encoding", summary) {
+                                    ExportMethod(compatible, state.preferAudioCopy, !state.busy, model::preferAudioCopy)
+                                    AudioEncodingFields(state.audioEncoding, formats.singleOrNull(), !state.busy,
+                                        defaults = formats.size > 1, sourceTracks = selected.ifEmpty { source.tracks },
+                                        change = model::setAudioEncoding)
                                 }
                             }
                         }
@@ -212,6 +248,7 @@ internal fun Studio(
                 }
             }
         }
+        SnackbarHost(recentSnackbar, Modifier.align(Alignment.BottomCenter).widthIn(max = 620.dp))
     }
     if (closeFile && state.source != null) {
         AlertDialog(
@@ -226,6 +263,19 @@ internal fun Studio(
     }
     if (mediaInfo) state.source?.let { source ->
         MediaInfoDialog(source, state.utc, model::setUtc) { mediaInfo = false }
+    }
+    state.source?.takeIf { it.name == renameTarget }?.let { source ->
+        RenameFileDialog(source.name, state.renaming, state.renameError, model::clearRenameError,
+            dismiss = { renameTarget = null }) { name ->
+            model.renameFile(name) { old, renamed ->
+                metadata.sourceRenamed(old, renamed)
+                renameTarget = null
+            }
+        }
+    }
+    state.copyAdjustments?.let { adjustments ->
+        CopyTimingDialog(adjustments, keepCopy = { model.chooseCopy(true) }, reencode = { model.chooseCopy(false) },
+            cancel = model::cancelExport)
     }
     pendingTagFile?.let { uri ->
         AlertDialog(
@@ -242,6 +292,118 @@ internal fun Studio(
             dismissButton = { TextButton(onClick = { pendingTagFile = null }) { Text("Keep editing") } },
         )
     }
+}
+
+@Composable
+private fun RenameFileDialog(
+    original: String,
+    busy: Boolean,
+    error: String?,
+    clearError: () -> Unit,
+    dismiss: () -> Unit,
+    rename: (String) -> Unit,
+) {
+    val suffix = original.lastIndexOf('.').takeIf { it > 0 && it < original.lastIndex }
+        ?.let { original.substring(it) }.orEmpty()
+    var stem by rememberSaveable(original) { mutableStateOf(original.removeSuffix(suffix)) }
+    val typed = stem.trim()
+    val base = if (suffix.isNotEmpty() && typed.endsWith(suffix, ignoreCase = true)) typed.dropLast(suffix.length) else typed
+    val proposed = base + suffix
+    val valid = base.isNotBlank() && base != "." && base != ".." && validMediaName(proposed)
+    AlertDialog(
+        onDismissRequest = { if (!busy) dismiss() },
+        title = { Text("Rename file") },
+        text = {
+            OutlinedTextField(
+                value = stem,
+                onValueChange = {
+                    stem = it
+                    clearError()
+                },
+                enabled = !busy,
+                label = { Text("Filename") },
+                suffix = { if (suffix.isNotEmpty()) Text(suffix) },
+                supportingText = {
+                    if (error != null) Text(error)
+                    else if (!valid) Text("Enter a valid filename.")
+                },
+                isError = error != null || !valid,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = valid && proposed != original && !busy, onClick = { rename(proposed) }) {
+                Text(if (busy) "Renaming…" else "Rename")
+            }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = dismiss) { Text("Cancel") } },
+    )
+}
+
+@Composable
+private fun RecentFileList(files: List<RecentFile>, enabled: Boolean, open: (Uri) -> Unit, remove: (Uri) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        Text("Recent files", Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
+        Column(Modifier.fillMaxWidth().card()) {
+            files.forEachIndexed { index, file ->
+                if (index > 0) HorizontalDivider(color = Line)
+                Row(Modifier.fillMaxWidth().padding(horizontal = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.weight(1f).clip(RoundedCornerShape(9.dp)).clickable(role = Role.Button, enabled = enabled) {
+                            open(file.uri)
+                        }.heightIn(min = 58.dp).padding(horizontal = 7.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Glyph(if (file.hasVideo) Mark.VIDEO else Mark.WAVE, Lilac, 19.dp)
+                        Text(file.name, Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(enabled = enabled, onClick = { remove(file.uri) }) {
+                        Glyph(Mark.CLOSE, Muted, 16.dp, "Remove ${file.name} from recent files")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CopyTimingDialog(adjustments: List<CopyAdjustment>, keepCopy: () -> Unit, reencode: () -> Unit, cancel: () -> Unit) {
+    val canCopy = adjustments.any { it.canCopy }
+    AlertDialog(
+        onDismissRequest = cancel,
+        title = { Text("Stream copy changes the timing") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Stream copy moves cut points to the closest available keyframes or audio packets.")
+                if (adjustments.size > 1) Text("Total if every cut used stream copy", color = Lilac)
+                Text("Time added  +${copyDelta(adjustments.sumOf { it.addedUs })}", color = Paper)
+                Text("Time removed  −${copyDelta(adjustments.sumOf { it.lostUs })}", color = Paper)
+                if (adjustments.size > 1) {
+                    adjustments.forEach { item ->
+                        val timing = if (item.canCopy) "+${copyDelta(item.addedUs)} / −${copyDelta(item.lostUs)}" else "Re-encode required"
+                        Text("${item.label}  $timing", color = Muted)
+                    }
+                }
+                if (!canCopy) Text("The closest boundaries leave no media to copy. Re-encode to keep this selection.")
+            }
+        },
+        confirmButton = { TextButton(onClick = reencode) { Text("Re-encode") } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = cancel) { Text("Cancel") }
+                if (canCopy) TextButton(onClick = keepCopy) { Text("Use stream copy") }
+            }
+        },
+    )
+}
+
+private fun copyDelta(micros: Long): String = when {
+    micros == 0L -> "0 ms"
+    micros < 1_000L -> "<1 ms"
+    else -> exactTimestamp((micros + 500L) / 1_000L)
 }
 
 @Composable
@@ -388,8 +550,10 @@ private fun AudioArtwork() {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SourceHeader(source: SourceVideo, reading: Boolean, enabled: Boolean, chooseVideo: () -> Unit, showInfo: () -> Unit) {
+private fun SourceHeader(source: SourceVideo, reading: Boolean, enabled: Boolean, chooseVideo: () -> Unit,
+    showInfo: () -> Unit, renameEnabled: Boolean, rename: () -> Unit) {
     Column(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Box(Modifier.size(43.dp).background(Raised, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) {
@@ -405,9 +569,11 @@ private fun SourceHeader(source: SourceVideo, reading: Boolean, enabled: Boolean
                 Text(details.joinToString("  ·  "), color = Muted, style = MaterialTheme.typography.bodySmall)
             }
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            TextButton(onClick = showInfo) { Text("MediaInfo") }
-            TextButton(enabled = enabled, onClick = chooseVideo) {
+        val buttonPadding = PaddingValues(horizontal = 8.dp)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = showInfo, contentPadding = buttonPadding) { Text("MediaInfo") }
+            TextButton(enabled = renameEnabled, onClick = rename, contentPadding = buttonPadding) { Text("Rename") }
+            TextButton(enabled = enabled, onClick = chooseVideo, contentPadding = buttonPadding) {
                 Glyph(Mark.FOLDER, if (enabled) Lilac else Muted, 17.dp)
                 Spacer(Modifier.width(7.dp))
                 val label = when {
@@ -483,28 +649,15 @@ private fun TrackList(
 }
 
 @Composable
-private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat) -> Unit, openSettings: () -> Unit) {
+private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Unit, openSettings: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Output format", Modifier.semantics { heading() }, color = Paper, style = MaterialTheme.typography.titleLarge)
-        Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            videoAudioFormats.forEach { format ->
-                val active = state.format == format
-                val shape = RoundedCornerShape(13.dp)
-                Box(
-                    Modifier.weight(1f).clip(shape).background(if (active) Lime else Panel)
-                        .border(1.dp, if (active) Lime else Line, shape)
-                        .selectable(active, enabled = !state.busy, role = Role.RadioButton) { chooseFormat(format) }
-                        .defaultMinSize(minHeight = 48.dp).padding(horizontal = 3.dp, vertical = 7.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(format.label, color = if (active) Ink else Paper, style = MaterialTheme.typography.labelMedium)
-                }
-            }
-        }
+        MediaOption("Audio format", state.extractionFormat, listOf(null) + AudioFormat.entries, { it?.label ?: "Match source" },
+            !state.busy, Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), chooseFormat)
         val source = state.source
         val firstTrack = source?.tracks?.firstOrNull { it.index in state.selected }
         val previewName = if (source != null && firstTrack != null) {
-            exportName(state.filenameTemplate, source.name, firstTrack.number, firstTrack.language, state.format.extension)
+            exportName(state.filenameTemplate, source.name, firstTrack.number, firstTrack.language, state.outputFormat(firstTrack).extension)
         } else null
         Row(
             Modifier.fillMaxWidth().card().clickable(enabled = !state.busy, onClickLabel = "Edit export settings", onClick = openSettings)
@@ -559,6 +712,7 @@ private fun ExportBar(state: StudioState, start: () -> Unit, saveVideo: () -> Un
                 Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
                     val label = when {
                         progress.cancelling -> "Cancelling…"
+                        progress.checkingCopy -> "Checking stream-copy boundaries…"
                         progress.trackNumber == null -> "Saving edited video…"
                         else -> "Exporting track ${progress.trackNumber}"
                     }
@@ -593,6 +747,9 @@ private fun EditedVideoResult(output: AudioOutput, open: (AudioOutput) -> Unit, 
                 Text("Edited video saved", Modifier.semantics { heading() }, color = Paper,
                     style = MaterialTheme.typography.titleMedium)
                 Text(output.name, color = Muted, style = MaterialTheme.typography.bodyMedium)
+                output.streamCopied?.let { copied ->
+                    Text(if (copied) "Stream copied" else "Re-encoded", color = Muted, style = MaterialTheme.typography.bodySmall)
+                }
             }
             IconButton(onClick = { share(listOf(output)) }) {
                 Glyph(Mark.SHARE, Lime, description = "Share edited video")
@@ -657,8 +814,13 @@ private fun ResultCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Glyph(Mark.FILE, Lilac, 17.dp)
-                    Text(output.name, Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Column(Modifier.weight(1f)) {
+                        Text(output.name, color = Paper, style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        output.streamCopied?.let { copied ->
+                            Text(if (copied) "Stream copied" else "Re-encoded", color = Muted, style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                     Glyph(Mark.PLAY, Muted, 14.dp)
                 }
                 TextButton(

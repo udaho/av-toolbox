@@ -126,22 +126,38 @@ internal fun MetadataEditor(
                 }
                 key(state.selectedScope, source.uri) {
                     val tags = state.currentTags
-                    primaryFields.forEach { field ->
-                        TagInput(field, tags[field.key].orEmpty(), !state.busy) { model.edit(field.key, it) }
+                    var visibleTags by rememberSaveable { mutableStateOf(ArrayList(tags.filterValues { it.isNotBlank() }.keys)) }
+                    val saved = state.saved
+                    LaunchedEffect(saved) {
+                        if (saved?.source?.uri == source.uri) {
+                            visibleTags = ArrayList(source.scopes.getOrNull(state.selectedScope)?.tags.orEmpty()
+                                .filterValues { it.isNotBlank() }.keys)
+                        }
                     }
-                    TextButton(enabled = !state.busy, onClick = { more = !more }) {
+                    val optional = additionalFields.filter { field ->
+                        source.container != TagContainer.OGG || field.key != "description"
+                    } + tags.keys.filter { it !in knownFields }.sorted().map { TagField(it, it, multiline = true) }
+                    val shown = primaryFields.filter { it.key in visibleTags } +
+                        optional.filter { it.key in visibleTags } + primaryFields.filterNot { it.key in visibleTags }
+                    shown.forEach { field ->
+                        key(field.key) {
+                            TagInput(field, tags[field.key].orEmpty(), !state.busy) { model.edit(field.key, it) }
+                        }
+                    }
+                    TextButton(enabled = !state.busy, onClick = {
+                        if (more) {
+                            focus.clearFocus()
+                            visibleTags = ArrayList(tags.filterValues { it.isNotBlank() }.keys)
+                        }
+                        more = !more
+                    }) {
                         Glyph(Mark.CHEVRON, Lime, 16.dp)
                         Text(if (more) "Hide more tags" else "More tags", Modifier.padding(start = 8.dp))
                     }
                     if (more) {
-                        additionalFields.filter { field ->
-                            source.container != TagContainer.OGG || field.key != "description"
-                        }.forEach { field ->
-                            TagInput(field, tags[field.key].orEmpty(), !state.busy) { model.edit(field.key, it) }
-                        }
-                        tags.filterKeys { it !in knownFields }.toSortedMap().forEach { (custom, value) ->
-                            TagInput(TagField(custom, custom, multiline = true), value, !state.busy) {
-                                model.edit(custom, it)
+                        optional.filterNot { it.key in visibleTags }.forEach { field ->
+                            key(field.key) {
+                                TagInput(field, tags[field.key].orEmpty(), !state.busy) { model.edit(field.key, it) }
                             }
                         }
                         TextButton(enabled = !state.busy, onClick = { adding = true }) { Text("Add custom tag") }

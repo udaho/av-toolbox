@@ -35,9 +35,18 @@ internal enum class AudioFormat(
     OPUS("Ogg Opus", "ogg", "audio/ogg", "libopus", "ogg", "Opus · Efficient encoding"),
     FLAC("FLAC", "flac", "audio/flac", "flac", "flac", "Lossless compression"),
     WAV("WAV", "wav", "audio/wav", "pcm_s24le", "wav", "Uncompressed PCM"),
+    AAC("M4A (AAC)", "m4a", "audio/mp4", "aac", "mp4", "AAC audio"),
 }
 
-internal val videoAudioFormats = listOf(AudioFormat.MP3, AudioFormat.VORBIS, AudioFormat.OPUS)
+internal fun matchingAudioFormat(codec: String?): AudioFormat? = when (codec) {
+    "mp3" -> AudioFormat.MP3
+    "vorbis" -> AudioFormat.VORBIS
+    "opus" -> AudioFormat.OPUS
+    "flac" -> AudioFormat.FLAC
+    "aac" -> AudioFormat.AAC
+    else -> if (codec?.startsWith("pcm_") == true) AudioFormat.WAV else null
+}
+
 internal fun audioSaveName(source: SourceVideo, format: AudioFormat): String =
     "${source.name.substringBeforeLast('.').ifBlank { "Audio" }} - edited.${format.extension}"
 
@@ -121,6 +130,7 @@ internal data class SourceVideo(
 internal data class ExportFolder(val uri: Uri, val name: String)
 internal data class AudioOutput(
     val uri: Uri, val name: String, val mimeType: String, val modifiedPreserved: Boolean = true,
+    val streamCopied: Boolean? = null,
 )
 
 internal fun languageName(language: String?): String? {
@@ -183,6 +193,7 @@ internal class ExportCancellation {
 internal class AudioFiles(private val context: Context) {
     private val resolver = context.contentResolver
     private val access = MediaAccess(context)
+    private val streamCopy = TimelineStreamCopy(context)
 
     fun inspect(uri: Uri, expectVideo: Boolean? = true, includeStreamHashes: Boolean = false): SourceVideo {
         val name = access.displayName(uri) ?: uri.lastPathSegment?.takeIf { uri.scheme == "file" } ?: "Selected media"
@@ -239,6 +250,7 @@ internal class AudioFiles(private val context: Context) {
         nameTemplate: String,
         folder: ExportFolder?,
         edit: TimelineEdit?,
+        copyPlan: TimelineCopyPlan?,
         preserveModified: Boolean,
         cancellation: ExportCancellation,
         onProgress: (Double) -> Unit,
@@ -246,9 +258,10 @@ internal class AudioFiles(private val context: Context) {
         cancellation.check()
         val temp = File.createTempFile("encoding-", ".${format.extension}", context.cacheDir)
         try {
-            renderTrack(source, track, format, encoding, edit, temp, cancellation, onProgress)
+            val copied = renderTrack(source, track, format, encoding, edit, copyPlan, temp, cancellation, onProgress)
             val name = exportName(nameTemplate, source.name, track.number, track.language, format.extension)
             return save(temp, name, format, folder, source.modified.takeIf { preserveModified }, cancellation)
+                .copy(streamCopied = copied)
         } finally {
             temp.delete()
         }
@@ -260,6 +273,7 @@ internal class AudioFiles(private val context: Context) {
         format: AudioFormat,
         encoding: AudioEncoding,
         edit: TimelineEdit?,
+        copyPlan: TimelineCopyPlan?,
         destination: Uri,
         preserveModified: Boolean,
         cancellation: ExportCancellation,
@@ -270,9 +284,9 @@ internal class AudioFiles(private val context: Context) {
         try {
             val staged = File.createTempFile("editing-", ".${format.extension}", context.cacheDir)
             temp = staged
-            renderTrack(source, track, format, encoding, edit, staged, cancellation, onProgress)
+            val copied = renderTrack(source, track, format, encoding, edit, copyPlan, staged, cancellation, onProgress)
             return access.publishDocument(staged, destination, audioSaveName(source, format), format.mimeType,
-                source.modified.takeIf { preserveModified }, cancellation)
+                source.modified.takeIf { preserveModified }, cancellation).copy(streamCopied = copied)
         } catch (ex: Exception) {
             access.deleteIncomplete(destination, ex)
             throw ex
@@ -287,10 +301,21 @@ internal class AudioFiles(private val context: Context) {
         format: AudioFormat,
         encoding: AudioEncoding,
         edit: TimelineEdit?,
+        copyPlan: TimelineCopyPlan?,
         temp: File,
         cancellation: ExportCancellation,
         onProgress: (Double) -> Unit,
-    ) {
+    ): Boolean {
+        if (copyPlan != null) {
+            val stream = source.info.streams.orEmpty().firstOrNull { it.index?.toInt() == track.index }
+            if (stream != null && audioCodecFitsCopy(stream.codec, format)) {
+                val copied = streamCopy.render(source, listOf(stream), copyPlan, format.muxer, temp, cancellation, onProgress) { args, input ->
+                    args += listOf("-sn", "-dn", "-map_metadata:s:a:0", "-1")
+                    addInheritedTags(args, source, track, format, cancellation, artworkInput = input)
+                }
+                if (copied) return true
+            }
+        }
         val args = inputArgs(access.inputParameter(source.uri), "saf")
         if (edit?.changed == true) {
             val ranges = edit.kept
@@ -309,7 +334,7 @@ internal class AudioFiles(private val context: Context) {
         val quality = encoding.quality
         if (format == AudioFormat.VORBIS) {
             args += listOf("-q:a", quality.vorbisQuality.toString())
-        } else if (format == AudioFormat.MP3 || format == AudioFormat.OPUS) {
+        } else if (format == AudioFormat.MP3 || format == AudioFormat.OPUS || format == AudioFormat.AAC) {
             args += listOf("-b:a", "${quality.bitrate}k")
         }
         val channels = encoding.channels?.count ?: track.channels ?: 2
@@ -335,6 +360,7 @@ internal class AudioFiles(private val context: Context) {
                     "${session.failStackTrace.orEmpty()} ${session.output.orEmpty()}",
             )
         }
+        return false
     }
 
     private suspend fun addInheritedTags(
@@ -343,24 +369,34 @@ internal class AudioFiles(private val context: Context) {
         track: AudioTrack,
         format: AudioFormat,
         cancellation: ExportCancellation,
+        artworkInput: Int = 0,
     ) {
         val mp3 = format == AudioFormat.MP3
         val ogg = format == AudioFormat.VORBIS || format == AudioFormat.OPUS
-        val container = if (ogg) TagContainer.OGG else TagContainer.MP3
+        val m4a = format == AudioFormat.AAC
+        val container = when {
+            ogg -> TagContainer.OGG
+            m4a -> TagContainer.MP4
+            else -> TagContainer.MP3
+        }
         val trackTags = textTags(container, track.tags).filter { (key, value) ->
             value.isNotBlank() && (key != "language" || value != "und")
         }
         val tags = textTags(container, source.tags) + trackTags
         val selector = if (ogg) "-metadata:s:a:0" else "-metadata"
-        tags.forEach { (key, value) -> args += listOf(selector, "$key=$value") }
+        tags.forEach { (key, value) ->
+            val destination = if (m4a && key == "language") "-metadata:s:a:0" else selector
+            args += listOf(destination, "$key=$value")
+        }
 
-        if (mp3 || format == AudioFormat.FLAC) {
+        if (m4a) args += listOf("-movflags", "+faststart")
+        if (mp3 || m4a || format == AudioFormat.FLAC) {
             if (mp3) args += listOf("-id3v2_version", "4")
             val pictures = source.artwork.filter { it.codec == "mjpeg" || it.codec == "png" }
             if (pictures.isEmpty()) return
             args += listOf("-c:v", "copy", "-disposition:v", "attached_pic")
             pictures.forEachIndexed { index, picture ->
-                args += listOf("-map", "0:${picture.index}")
+                args += listOf("-map", "$artworkInput:${picture.index}")
                 listOf("title", "comment").forEach { key ->
                     val value = picture.tags?.optString(key).nonBlank() ?: return@forEach
                     args += listOf("-metadata:s:v:$index", "$key=$value")

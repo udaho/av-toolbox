@@ -1,6 +1,8 @@
 package com.humga.avtoolbox
 
 import android.content.Context
+import android.content.ContentResolver
+import android.content.ContentValues
 import android.net.Uri
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -20,6 +22,7 @@ import java.io.IOException
 import java.io.File
 import java.io.InputStream
 import java.io.OutputStream
+import java.nio.file.Files
 import kotlin.coroutines.resume
 import kotlin.coroutines.suspendCoroutine
 import kotlin.math.roundToLong
@@ -35,6 +38,42 @@ internal class MediaAccess(private val context: Context) {
     fun inputParameter(uri: Uri): String =
         FFmpegKitConfig.getSafParameterForRead(context, uri)
             ?: throw IOException("Unable to open the selected file: $uri")
+
+    fun rename(source: SourceVideo, name: String, preserveModified: Boolean): SourceVideo {
+        require(validMediaName(name))
+        val resolver = context.contentResolver
+        val uri = source.uri
+        val renamed = when {
+            DocumentsContract.isDocumentUri(context, uri) -> {
+                DocumentsContract.renameDocument(resolver, uri, name)
+                    ?: throw MediaRenameError("The file provider couldn’t rename this file.")
+            }
+            uri.authority == MediaStore.AUTHORITY -> {
+                val values = ContentValues().apply { put(MediaStore.MediaColumns.DISPLAY_NAME, name) }
+                if (resolver.update(uri, values, null, null) != 1) throw MediaRenameError("Android couldn’t rename this file.")
+                uri
+            }
+            uri.scheme == ContentResolver.SCHEME_FILE && Build.VERSION.SDK_INT >= 26 -> {
+                val from = File(uri.path ?: throw MediaRenameError("The file has no local path."))
+                val parent = from.parentFile ?: throw MediaRenameError("The file has no parent folder.")
+                val to = File(parent, name)
+                if (to.exists()) throw MediaRenameError("A file with this name already exists.")
+                Files.move(from.toPath(), to.toPath())
+                Uri.fromFile(to)
+            }
+            else -> throw MediaRenameError("The file provider doesn’t support renaming from AVToolbox.")
+        }
+        val actualName = try {
+            displayName(renamed) ?: name
+        } catch (ex: RuntimeException) {
+            Log.w(LOG_TAG, "Reading the new name for $renamed", ex)
+            name
+        }
+        val modified = modifiedMillis(renamed)
+        val previous = source.modified
+        val keepDate = preserveModified && previous != null && (modified == previous || setModified(renamed, previous))
+        return source.copy(uri = renamed, name = actualName, modified = if (keepDate) previous else modified)
+    }
 
     fun modifiedMillis(uri: Uri): Long? {
         try {
@@ -117,6 +156,12 @@ internal class MediaAccess(private val context: Context) {
         }
     }
 }
+
+internal class MediaRenameError(message: String) : IOException(message)
+
+internal fun validMediaName(name: String): Boolean = name.isNotBlank() && name != "." && name != ".." &&
+    !name.endsWith('.') && name.toByteArray(Charsets.UTF_8).size <= 255 &&
+    name.none { it.isISOControl() || it in "\\/:*?\"<>|" }
 
 internal const val PRESERVE_MODIFIED = "preserveModifiedDate"
 

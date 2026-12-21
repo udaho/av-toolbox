@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +34,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.platform.Clipboard
 import androidx.compose.ui.platform.LocalClipboard
@@ -42,10 +44,13 @@ import androidx.compose.ui.unit.dp
 import com.arthenica.ffmpegkit.StreamInformation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
-internal fun AudioFormatPicker(selected: AudioFormat, enabled: Boolean, change: (AudioFormat) -> Unit) {
-    MediaOption("Output format", selected, AudioFormat.entries, AudioFormat::label, enabled,
+internal fun AudioFormatPicker(selected: AudioFormat, enabled: Boolean, choices: List<AudioFormat> = AudioFormat.entries,
+    change: (AudioFormat) -> Unit) {
+    MediaOption("Output format", selected, choices, AudioFormat::label, enabled,
         Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), change)
 }
 
@@ -62,12 +67,13 @@ internal fun <T> MediaOption(
     var expanded by remember { mutableStateOf(false) }
     Row(modifier.heightIn(min = 47.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), color = Paper, style = MaterialTheme.typography.labelLarge)
-        Box {
+        Box(Modifier.widthIn(max = 206.dp)) {
             if (choices.size == 1) {
                 Text(label(choices.single()), Modifier.padding(horizontal = 12.dp), color = Muted)
             } else {
                 TextButton(enabled = enabled, onClick = { expanded = true }) {
-                    Text(label(selected))
+                    Text(label(selected), Modifier.weight(1f, fill = false), maxLines = 2,
+                        overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
                     Glyph(Mark.CHEVRON, Lime, 17.dp)
                 }
             }
@@ -169,7 +175,7 @@ private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
         MediaOption("Output container", state.videoFormat, AppendVideoFormat.entries, AppendVideoFormat::label,
             enabled, Modifier.fillMaxWidth().card().padding(horizontal = 12.dp), model::selectVideoFormat)
     } else {
-        AudioFormatPicker(state.format, enabled, model::selectFormat)
+        AudioFormatPicker(state.format, enabled, AudioFormat.entries.filter { it != AudioFormat.AAC }, model::selectFormat)
     }
     Column(Modifier.fillMaxWidth().card().padding(horizontal = 12.dp, vertical = 6.dp)) {
         if (state.items.size >= 2) {
@@ -196,10 +202,13 @@ private fun AppendOutputOptions(model: AppendModel, state: AppendState) {
                         model.setEncoding(encoding.copy(videoBitrate = it))
                     }
                 }
-                MediaOption("Resolution", encoding.resolution, AppendResolution.entries, AppendResolution::label, enabled) {
+                val first = state.items.firstOrNull()
+                MediaOption("Resolution", encoding.resolution, AppendResolution.entries,
+                    { if (it == AppendResolution.SOURCE) sourceResolution(first, it.label) else it.label }, enabled) {
                     model.setEncoding(encoding.copy(resolution = it))
                 }
-                MediaOption("Frame rate", encoding.frameRate, AppendFrameRate.entries, AppendFrameRate::label, enabled) {
+                MediaOption("Frame rate", encoding.frameRate, AppendFrameRate.entries,
+                    { if (it == AppendFrameRate.SOURCE) sourceFrameRate(first, it.label) else it.label }, enabled) {
                     model.setEncoding(encoding.copy(frameRate = it))
                 }
                 if (state.hasAudio) {
@@ -320,20 +329,35 @@ private fun mediaInfoSections(source: SourceVideo, utc: Boolean): List<MediaInfo
             "Modified time" to modified,
             "Container" to (info.longFormat?.takeUnless { it == "unknown" } ?: info.format),
             "Duration" to source.durationMillis?.let(::exactTimestamp),
-            "Size" to info.size?.toLongOrNull()?.let { "$it bytes" },
+            "Size" to info.size?.toLongOrNull()?.takeIf { it >= 0 }?.let(::displayMediaSize),
             "Bit rate" to info.bitrate?.toLongOrNull()?.let { "${it / 1000} kb/s" },
         ))
-        info.streams.orEmpty().forEach { add(streamInfo(it)) }
+        info.streams.orEmpty().forEach { add(streamInfo(it, utc)) }
         val tags = textTags(TagContainer.MP3, info.tags)
-        if (tags.isNotEmpty()) add(MediaInfoSection("Tags", tags.toList()))
+        if (tags.isNotEmpty()) add(MediaInfoSection("Tags", tags.map { (key, value) -> key to displayTaggedTime(key, value, utc) }))
     }
 }
 
-private fun streamInfo(stream: StreamInformation): MediaInfoSection {
+internal fun displayMediaSize(bytes: Long): String {
+    val number = NumberFormat.getNumberInstance(Locale.US)
+    val exact = "${number.format(bytes)} bytes"
+    if (bytes < 1_000L) return exact
+    val units = listOf("kB", "MB", "GB", "TB", "PB", "EB")
+    var amount = bytes / 1_000.0
+    var unit = 0
+    while (amount >= 1_000.0 && unit < units.lastIndex) {
+        amount /= 1_000.0
+        unit++
+    }
+    number.maximumFractionDigits = 1
+    return "${number.format(amount)} ${units[unit]} ($exact)"
+}
+
+private fun streamInfo(stream: StreamInformation, utc: Boolean): MediaInfoSection {
     val kind = if (stream.isAttachedPicture) "Cover art" else stream.type?.replaceFirstChar { it.uppercaseChar() }.orEmpty()
     val dimensions = if (stream.width != null && stream.height != null) "${stream.width} × ${stream.height}" else null
     val title = if (stream.type == "audio") audioTrackTitle(stream.tags) else stream.tags?.optString("title")
-    return MediaInfoSection("Stream ${stream.index ?: 0}  ·  $kind",
+    val section = MediaInfoSection("Stream ${stream.index ?: 0}  ·  $kind",
         "Codec" to (stream.codecLong?.takeUnless { it == "unknown" } ?: stream.codec),
         "Dimensions" to dimensions,
         "Frame rate" to stream.averageFrameRate?.takeUnless { it == "0/0" },
@@ -342,6 +366,8 @@ private fun streamInfo(stream: StreamInformation): MediaInfoSection {
         "Language" to stream.tags?.optString("language"),
         "Title" to title,
     )
+    val dates = textTags(TagContainer.MP3, stream.tags).filterKeys(::isTimestampTag)
+    return section.copy(fields = section.fields + dates.map { (key, value) -> key to displayTaggedTime(key, value, utc) })
 }
 
 @Composable

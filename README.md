@@ -41,24 +41,24 @@ The app module declares `versionName` and `versionCode` in Gradle, following Rea
 
 ## Preview and export
 
-1. Choose a video from Android Files, or use **Open with → AVToolbox** from a file manager. **Open with** also handles common audio files.
+1. Choose a video from Android Files, use **Open with → AVToolbox** from a file manager, or reopen a file from **Recent files** on the home screen. AVToolbox remembers up to 32 opened or saved audio and video files. Tap **Undo** after removing an entry to put it back.
 2. Play or scrub the video. Use **Preview audio** to switch among playable tracks.
-3. Check the tracks to export and select an output format. Under **Audio encoding**, you can set bitrate or Vorbis quality, sample rate, and channels. Tap **Export** to save each checked track as a separate file.
+3. Check the tracks and tap **Export** to save each as a separate file. **Match source** uses a compatible format for each track whenever possible. You can also choose a specific output format. Under **Audio encoding**, select the method or set bitrate or Vorbis quality, sample rate, and channels for re-encoding.
 4. Open a finished file, tap **Edit tags** next to its name, or share the batch from the export result.
 
-AVToolbox supports MP3 (LAME), Ogg Vorbis, and Ogg Opus. When a device lacks playback support for a source codec, tracks may still be available for export. MP3 exports mix surround sources down to stereo.
+Audio output supports MP3, Ogg Vorbis, Ogg Opus, FLAC, WAV, and M4A (AAC). AVToolbox defaults to stream copy for compatible tracks and re-encodes when conversion or validation requires it. When a device lacks playback support for a source codec, tracks may still be available for export. Encoding surround audio to MP3 mixes it down to stereo.
 
 Each export inherits the video's text tags and compatible embedded cover art. When the selected audio track has its own value for a tag, that value takes priority over the video-wide value.
 
-Tap **MediaInfo** below the filename to inspect its modified time, container, duration, streams, codecs, and tags. The modified time uses the app’s time-zone preference, which starts in local time. Tap **UTC** to switch, select text to copy part of the report, or tap **Copy all** to copy the whole report. Press Back from the preview and confirm **Close this file?** to return to the file chooser.
+Tap **MediaInfo** below the filename to inspect its modified time, container, duration, file size, streams, codecs, and tags. Size includes the exact byte count. Timestamp tags such as creation time use the selected time zone. The modified time uses the app’s time-zone preference, which starts in local time. Tap **UTC** to switch, select text to copy part of the report, or tap **Copy all** to copy the whole report. Use **Rename** below the filename to change its name when the provider grants write access. Press Back from the preview and confirm **Close this file?** to return to the file chooser.
 
 [↑ Top](#top)
 
 ## Trim and join media
 
-- Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Add more cuts as needed. Each selected audio track uses the same kept ranges when exporting audio from video.
-- After trimming or cutting a video, tap **Save edited video as** to save a new MP4 or Matroska file with the primary video and all audio tracks. Under **Video encoding**, choose the container, codec, bitrate, resolution, frame rate, and audio encoding. Edits align to video frame boundaries. You can still export selected audio tracks separately.
-- Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, or WAV. **Audio encoding** controls the conversion.
+- Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Add more cuts as needed. Each selected audio track uses the same kept ranges when exporting audio from video. Turn on **Preview edits** in the timeline to play the kept sections together.
+- After trimming or cutting a video, tap **Save edited video as** to save a new MP4 or Matroska file with the primary video and all audio tracks. Under **Video encoding**, choose the container, codec, bitrate, resolution, frame rate, and audio encoding. Stream copy is the default for compatible streams. Video cuts align to keyframes, and audio-only cuts align to packet boundaries. If a cut moves, AVToolbox shows total time added and removed before you choose to keep the stream copy or re-encode using the requested edit. You can still export selected audio tracks separately.
+- Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, WAV, or M4A (AAC). **Audio encoding** controls the conversion.
 - Use **Append files** to join two or more audio or video files in the order shown. Append copies encoded streams when their parameters match and the selected output supports them. If stream copy is incompatible or fails validation, AVToolbox re-encodes the join and shows the method used in the result.
 - Audio append uses the first audio stream of each input. Video append writes MP4 or Matroska and uses each input’s primary video. It matches audio tracks by order and inserts silence for missing tracks during re-encoding.
 - Open **Encoding options** to set the fallback codecs, bitrates, video resolution and frame rate, and audio sample rate and channel layout. H.264 and H.265 encoding depend on the device. Vorbis uses a quality level.
@@ -68,7 +68,7 @@ Tap **MediaInfo** below the filename to inspect its modified time, container, du
 ## Edit metadata
 
 1. Tap **Edit tags** on the main screen and choose an MP3, Ogg, FLAC, WAV, MP4, MOV, MKV, or WebM file.
-2. Edit the title, artists, album, album artist, genre, or date. Open **More tags** for track and disc numbers, composer, comments, lyrics, and custom text tags. Clear an existing field to remove it. In a multi-track Ogg file, **Tag track** selects the stream whose tags you want to edit.
+2. Edit the title, artists, album, album artist, genre, or date. Populated tags appear above **More tags**. Open the fold to find additional empty fields and add custom tags. Clear an existing field to remove it. In a multi-track Ogg file, **Tag track** selects the stream whose tags you want to edit.
 3. In **Cover artwork**, view, add, replace, or remove the cover for MP3, Ogg, FLAC, MP4, MOV, or MKV.
 4. Tap **Save original** to update the file in its current location. Use **Save tagged copy** to write a separate file through Android Files. You can open or share the saved file from the editor.
 

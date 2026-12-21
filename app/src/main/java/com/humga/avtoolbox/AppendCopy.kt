@@ -24,23 +24,29 @@ internal fun appendCopyStreams(settings: AppendState): List<StreamInformation>? 
 }
 
 private fun copyFitsOutput(stream: StreamInformation, settings: AppendState): Boolean {
-    val codec = stream.codec ?: return false
-    if (settings.kind == AppendKind.VIDEO) {
-        if (settings.videoFormat == AppendVideoFormat.MKV) return true
-        return when (stream.type) {
-            "video" -> codec in setOf("h264", "hevc", "mpeg4", "av1", "vp9", "mjpeg")
-            "audio" -> codec in setOf("aac", "mp3", "alac", "ac3", "eac3", "opus")
-            else -> false
-        }
+    return if (settings.kind == AppendKind.VIDEO) stream.fitsVideoCopy(settings.videoFormat)
+    else audioCodecFitsCopy(stream.codec, settings.format)
+}
+
+internal fun StreamInformation.fitsVideoCopy(format: AppendVideoFormat): Boolean {
+    val codec = codec?.takeIf { it.isNotBlank() && it != "unknown" } ?: return false
+    if (format == AppendVideoFormat.MKV) return true
+    return when (type) {
+        "video" -> codec in setOf("h264", "hevc", "mpeg4", "av1", "vp9", "mjpeg")
+        "audio" -> codec in setOf("aac", "mp3", "alac", "ac3", "eac3", "opus")
+        else -> false
     }
-    return when (settings.format) {
+}
+
+internal fun audioCodecFitsCopy(codec: String?, format: AudioFormat): Boolean =
+    when (format) {
         AudioFormat.MP3 -> codec == "mp3"
         AudioFormat.VORBIS -> codec == "vorbis"
         AudioFormat.OPUS -> codec == "opus"
         AudioFormat.FLAC -> codec == "flac"
-        AudioFormat.WAV -> codec.startsWith("pcm_")
+        AudioFormat.AAC -> codec == "aac"
+        AudioFormat.WAV -> codec?.startsWith("pcm_") == true
     }
-}
 
 private val audioParameters = listOf("sample_fmt", "sample_rate", "channels", "channel_layout", "bits_per_sample")
 private val videoParameters = listOf(

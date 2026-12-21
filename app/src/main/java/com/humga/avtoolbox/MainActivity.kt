@@ -138,7 +138,10 @@ class MainActivity : ComponentActivity() {
 
     private fun shareOutputs(outputs: List<AudioOutput>) {
         if (outputs.isEmpty()) return
-        shareMedia(outputs.map { it.uri }, outputs.first().mimeType, "Share media")
+        val formats = outputs.map { it.mimeType }.distinct()
+        val families = formats.map { it.substringBefore('/') }.distinct()
+        val mimeType = formats.singleOrNull() ?: families.singleOrNull()?.let { "$it/*" } ?: "*/*"
+        shareMedia(outputs.map { it.uri }, mimeType, "Share media")
     }
 
     private fun shareMedia(uris: List<Uri>, mimeType: String, title: String) {

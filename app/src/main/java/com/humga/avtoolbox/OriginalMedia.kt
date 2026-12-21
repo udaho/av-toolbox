@@ -20,7 +20,7 @@ import java.io.InputStream
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 
-internal data class TagRecovery(val uri: Uri, val name: String)
+internal data class TagRecovery(val uri: Uri, val name: String, val journalUri: Uri)
 
 internal class OriginalMedia(private val context: Context) {
     private val resolver = context.contentResolver
@@ -44,6 +44,13 @@ internal class OriginalMedia(private val context: Context) {
         pendingLocked(uri)
     }
 
+    suspend fun <T> withoutPendingRecovery(uri: Uri, action: () -> T): T = lock.withLock {
+        if (pendingLocked(uri) != null) {
+            throw MetadataError("Open Edit tags and restore the backup before renaming this file.")
+        }
+        action()
+    }
+
     suspend fun <T> replace(
         uri: Uri,
         name: String,
@@ -55,8 +62,9 @@ internal class OriginalMedia(private val context: Context) {
         checkWritable(uri)
         if (pendingLocked(uri) != null) throw MetadataError("Restore the backup from the interrupted save first.")
         if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Cannot create $directory")
-        val backup = backupFor(uri)
-        val journal = journalFor(uri)
+        val journalUri = recoveryIdentity(uri)
+        val backup = backupFor(journalUri)
+        val journal = journalFor(journalUri)
         var journalWritten = false
         var restoredModified: Long? = null
         try {
@@ -122,32 +130,59 @@ internal class OriginalMedia(private val context: Context) {
     }
 
     suspend fun restore(recovery: TagRecovery) = lock.withLock {
-        val record = record(recovery.uri) ?: return@withLock
-        val backup = backupFor(recovery.uri)
+        val record = record(recovery.journalUri) ?: return@withLock
+        val backup = backupFor(recovery.journalUri)
         val checksum = backup.inputStream().use { digest(it, ExportCancellation()) }
         if (checksum != record.getString("before")) throw IOException("The original backup failed its integrity check")
         openOriginal(recovery.uri).use { descriptor ->
             descriptor.writeAndVerify(backup, checksum)
         }
         access.setModified(recovery.uri, record.optLong("modified").takeIf { it > 0 })
-        journalFor(recovery.uri).delete()
+        journalFor(recovery.journalUri).delete()
         backup.delete()
     }
 
     private fun pendingLocked(uri: Uri): TagRecovery? {
-        val record = record(uri) ?: return null
-        val checksum = try {
-            resolver.openInputStream(uri)?.use { digest(it, ExportCancellation()) }
-        } catch (_: IOException) {
-            null
+        val checksum by lazy {
+            try {
+                resolver.openInputStream(uri)?.use { digest(it, ExportCancellation()) }
+            } catch (_: IOException) {
+                null
+            }
         }
-        if (checksum == record.getString("before") || checksum == record.getString("after")) {
-            journalFor(uri).delete()
-            backupFor(uri).delete()
-            return null
+        for (journalUri in recoveryLocations(uri)) {
+            val record = record(journalUri) ?: continue
+            if (checksum == record.getString("before") || checksum == record.getString("after")) {
+                journalFor(journalUri).delete()
+                backupFor(journalUri).delete()
+            } else {
+                return TagRecovery(uri, record.getString("name"), journalUri)
+            }
         }
-        return TagRecovery(uri, record.getString("name"))
+        return null
     }
+
+    private fun recoveryIdentity(uri: Uri): Uri {
+        val authority = uri.authority ?: return uri
+        if (!DocumentsContract.isDocumentUri(context, uri)) return uri
+        return DocumentsContract.buildDocumentUri(authority, DocumentsContract.getDocumentId(uri))
+    }
+
+    private fun recoveryLocations(uri: Uri): Sequence<Uri> = sequence {
+        val identity = recoveryIdentity(uri)
+        yield(identity)
+        yield(uri)
+        if (DocumentsContract.isDocumentUri(context, uri)) {
+            val id = DocumentsContract.getDocumentId(uri)
+            // Older versions used the exact picker or export URI as their recovery key.
+            for (grant in resolver.persistedUriPermissions) {
+                val root = grant.uri
+                if (root.authority == uri.authority && DocumentsContract.isTreeUri(root)) {
+                    yield(DocumentsContract.buildDocumentUriUsingTree(root, id))
+                }
+            }
+        }
+    }.distinct()
 
     private fun record(uri: Uri): JSONObject? = try {
         JSONObject(journalFor(uri).readFully().toString(Charsets.UTF_8))

@@ -59,6 +59,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -90,6 +91,8 @@ internal fun VideoPreview(
     }
     var position by rememberSaveable(source.uri.toString()) { mutableLongStateOf(0L) }
     var savedTrack by rememberSaveable(source.uri.toString()) { mutableStateOf<Int?>(null) }
+    var previewEdits by rememberSaveable(source.uri.toString()) { mutableStateOf(false) }
+    var activeRanges by remember(source.uri) { mutableStateOf(emptyList<MediaRange>()) }
     var duration by remember(source.uri) { mutableLongStateOf(source.durationMillis ?: 0L) }
     var drag by remember(source.uri) { mutableStateOf<Float?>(null) }
     var ready by remember(source.uri) { mutableStateOf(false) }
@@ -101,6 +104,8 @@ internal fun VideoPreview(
     var ratio by remember(source.uri) { mutableFloatStateOf(16f / 9f) }
     var choices by remember(source.uri) { mutableStateOf(emptyList<PreviewAudio>()) }
     var menuOpen by remember { mutableStateOf(false) }
+    val kept = remember(edit) { edit?.takeIf { it.changed }?.kept.orEmpty() }
+    val requested = if (previewEdits) kept else emptyList()
 
     DisposableEffect(player, lifecycle) {
         fun select(choice: PreviewAudio) {
@@ -108,7 +113,6 @@ internal fun VideoPreview(
                 .setOverrideForType(TrackSelectionOverride(choice.group.mediaTrackGroup, choice.index))
                 .build()
         }
-        var restoreChoice = savedTrack
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 buffering = playbackState == Player.STATE_BUFFERING
@@ -117,7 +121,7 @@ internal fun VideoPreview(
                     ready = true
                     if (player.duration > 0L) {
                         duration = player.duration
-                        onDuration(duration)
+                        if (activeRanges.isEmpty()) onDuration(duration)
                     }
                 }
             }
@@ -128,11 +132,8 @@ internal fun VideoPreview(
 
             override fun onTracksChanged(tracks: Tracks) {
                 choices = previewChoices(tracks, source.tracks)
-                if (choices.isNotEmpty()) {
-                    val index = restoreChoice
-                    restoreChoice = null
-                    if (index != null) choices.getOrNull(index)?.takeIf { it.supported }?.let(::select)
-                }
+                val preferred = savedTrack?.let(choices::getOrNull)
+                if (preferred != null && preferred.supported && !preferred.selected) select(preferred)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -157,8 +158,6 @@ internal fun VideoPreview(
         }
         player.addListener(listener)
         lifecycle.addObserver(observer)
-        player.setMediaItem(MediaItem.fromUri(source.uri), position)
-        player.prepare()
         onDispose {
             lifecycle.removeObserver(observer)
             player.removeListener(listener)
@@ -166,9 +165,42 @@ internal fun VideoPreview(
         }
     }
 
+    LaunchedEffect(player, requested) {
+        if (player.mediaItemCount > 0 && requested == activeRanges) return@LaunchedEffect
+        if (requested.isNotEmpty() && activeRanges.isNotEmpty()) delay(180)
+        val wasPlaying = player.playWhenReady && !ended && !exportActive
+        val media = MediaItem.fromUri(source.uri)
+        val previousPosition = position
+        activeRanges = requested
+        ready = false
+        ended = false
+        failure = false
+        hasFrame = false
+        buffering = true
+        drag = null
+        if (requested.isEmpty()) {
+            duration = source.durationMillis ?: 0L
+            player.setMediaItem(media, previousPosition)
+        } else {
+            val builder = ConcatenatingMediaSource2.Builder().useDefaultMediaSourceFactory(context)
+            for (range in requested) {
+                val clip = MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(range.start).setEndPositionMs(range.end).build()
+                builder.add(media.buildUpon().setClippingConfiguration(clip).build(), range.length)
+            }
+            duration = requested.sumOf { it.length }
+            val target = requested.previewTime(previousPosition).takeIf { it < duration } ?: 0L
+            position = requested.sourceTime(target)
+            player.setMediaSource(builder.build(), target)
+        }
+        player.playWhenReady = wasPlaying
+        player.prepare()
+    }
+
     LaunchedEffect(player) {
         while (true) {
-            position = player.currentPosition.coerceAtLeast(0L)
+            val elapsed = player.currentPosition.coerceAtLeast(0L)
+            position = activeRanges.sourceTime(elapsed)
             delay(200)
         }
     }
@@ -220,7 +252,8 @@ internal fun VideoPreview(
                     val description = if (ended) "Replay" else if (playRequested) "Pause" else "Play"
                     Glyph(mark, if (ready && !exportActive) Paper else Muted, 16.dp, description)
                 }
-                val progress = if (duration > 0) (position.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
+                val elapsed = activeRanges.previewTime(position)
+                val progress = if (duration > 0) (elapsed.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
                 Slider(
                     value = drag ?: progress,
                     onValueChange = { drag = it },
@@ -228,10 +261,12 @@ internal fun VideoPreview(
                         drag?.let { player.seekTo((it * duration).toLong()) }
                         drag = null
                     },
-                    modifier = Modifier.weight(1f).semantics { contentDescription = "Seek preview" },
+                    modifier = Modifier.weight(1f).semantics {
+                        contentDescription = if (activeRanges.isEmpty()) "Seek preview" else "Seek edited preview"
+                    },
                     enabled = ready && duration > 0L && player.isCurrentMediaItemSeekable && !exportActive,
                 )
-                val displayed = drag?.let { (it * duration).toLong() } ?: position
+                val displayed = drag?.let { (it * duration).toLong() } ?: elapsed
                 Text(
                     "${playbackTime(displayed)} / ${playbackTime(duration)}",
                     color = Muted,
@@ -282,11 +317,32 @@ internal fun VideoPreview(
         }
         if (edit != null) {
             HorizontalDivider(color = Line)
-            TimelineEditor(edit, position, !exportActive, updateEdit) { time ->
-                if (ready && player.isCurrentMediaItemSeekable) player.seekTo(time)
+            TimelineEditor(edit, position, !exportActive, updateEdit,
+                previewEdited = previewEdits && kept.isNotEmpty(), togglePreview = { previewEdits = !previewEdits }) { time ->
+                if (ready && player.isCurrentMediaItemSeekable) player.seekTo(activeRanges.previewTime(time))
             }
         }
     }
+}
+
+private fun List<MediaRange>.previewTime(sourcePosition: Long): Long {
+    if (isEmpty()) return sourcePosition
+    var elapsed = 0L
+    for (range in this) {
+        if (sourcePosition < range.end) return elapsed + (sourcePosition - range.start).coerceAtLeast(0L)
+        elapsed += range.length
+    }
+    return elapsed
+}
+
+private fun List<MediaRange>.sourceTime(previewPosition: Long): Long {
+    if (isEmpty()) return previewPosition
+    var remaining = previewPosition
+    for (range in this) {
+        if (remaining < range.length) return range.start + remaining
+        remaining -= range.length
+    }
+    return last().end
 }
 
 @OptIn(UnstableApi::class)

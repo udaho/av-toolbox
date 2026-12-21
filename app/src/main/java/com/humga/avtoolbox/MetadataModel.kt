@@ -73,7 +73,9 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
     private val files = MetadataFiles(app)
     private val resolver = app.contentResolver
     private val preferences = app.getSharedPreferences("studio", Context.MODE_PRIVATE)
+    private val recentFiles = RecentFiles(resolver, preferences)
     private var cancellation: ExportCancellation? = null
+    private var retainedUri: Uri? = null
 
     var state by mutableStateOf(MetadataState())
         private set
@@ -82,6 +84,17 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
         if (state.busy) return
         state = MetadataState()
         load(uri)
+    }
+
+    fun sourceRenamed(old: Uri, renamed: SourceVideo) {
+        val updated = state.source?.let { source ->
+            if (source.uri == old) source.copy(uri = renamed.uri, name = renamed.name) else source
+        }
+        val saved = state.saved?.let { result ->
+            if (result.source.uri == old) result.copy(source = result.source.copy(uri = renamed.uri, name = renamed.name)) else result
+        }
+        if (retainedUri == old) retainFile(renamed.uri)
+        state = state.copy(source = updated, saved = saved)
     }
 
     fun load(uri: Uri) = load(uri, null)
@@ -95,8 +108,10 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
         if (state.busy) return
         state = state.copy(loading = true, error = null)
         viewModelScope.launch {
+            recentFiles.retain(uri)
             try {
-                state = withContext(Dispatchers.IO) {
+                if (state.source == null && state.recovery == null) retainFile(null)
+                val loaded = withContext(Dispatchers.IO) {
                     if (recovery != null) files.restore(recovery)
                     val pending = files.recovery(uri)
                     if (pending != null) {
@@ -107,6 +122,8 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                             artwork = files.coverPreview(source))
                     }
                 }
+                retainFile(loaded.source?.uri ?: loaded.recovery?.uri)
+                state = loaded
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Exception) {
@@ -117,9 +134,18 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                 Log.e(LOG_TAG, "Loading the tag engine for $uri", ex)
                 state = state.copy(error = "The media engine couldn’t start on this device.")
             } finally {
+                recentFiles.release(uri)
                 state = state.copy(loading = false)
             }
         }
+    }
+
+    private fun retainFile(uri: Uri?) {
+        val previous = retainedUri
+        if (previous == uri) return
+        uri?.let(recentFiles::retain)
+        retainedUri = uri
+        previous?.let(recentFiles::release)
     }
 
     fun chooseScope(index: Int) {
@@ -187,6 +213,7 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
         cancellation = operation
         state = state.copy(saving = TagSaveProgress(), error = null, saved = null)
         viewModelScope.launch {
+            recentFiles.retain(source.uri)
             try {
                 val saved = withContext(Dispatchers.IO) {
                     val progress: (Double) -> Unit = { time ->
@@ -204,6 +231,11 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                     } else {
                         files.saveCopy(source, edits, cover, preserveModified, copyUri, operation, progress)
                     }
+                }
+                retainFile(saved.uri)
+                if (!isOriginal) {
+                    val hasVideo = saved.info.streams.orEmpty().any { it.type == "video" && !it.isAttachedPicture }
+                    recentFiles.record(saved.uri, saved.name, hasVideo)
                 }
                 state = MetadataState(
                     source = saved,
@@ -228,6 +260,7 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                 val fallback = if (isOriginal) "The original couldn’t be saved." else "The tagged copy couldn’t be saved."
                 state = state.copy(error = ex.userMessage(fallback), recovery = recovery)
             } finally {
+                recentFiles.release(source.uri)
                 cancellation = null
                 state = state.copy(saving = null)
             }
@@ -255,6 +288,7 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         cancellation?.cancel()
+        retainFile(null)
         super.onCleared()
     }
 }

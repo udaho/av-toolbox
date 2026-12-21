@@ -28,12 +28,14 @@ internal fun editedVideoDestination(source: SourceVideo, format: AppendVideoForm
 internal class VideoEdits(context: Context) {
     private val access = MediaAccess(context)
     private val cache = context.cacheDir
+    private val streamCopy = TimelineStreamCopy(context)
 
     suspend fun saveAs(
         source: SourceVideo,
         edit: TimelineEdit,
         uri: Uri,
         encoding: VideoEditEncoding,
+        copyPlan: TimelineCopyPlan.Cut?,
         preserveModified: Boolean,
         token: ExportCancellation,
         onProgress: (Float) -> Unit,
@@ -42,14 +44,25 @@ internal class VideoEdits(context: Context) {
         val target = editedVideoDestination(source, encoding.format)
         var staged: File? = null
         try {
+            val temp = File.createTempFile("edited-video-", ".${encoding.format.extension}", cache)
+            staged = temp
+            val date = source.modified.takeIf { preserveModified }
+            val streams = source.videoCopyStreams(encoding.format)
+            if (copyPlan != null && streams != null) {
+                val duration = copyPlan.kept.sumOf { it.lengthUs } / 1000.0
+                val copied = streamCopy.render(source, streams, copyPlan, encoding.format.muxer, temp, token,
+                    onProgress = { time -> onProgress((time / duration).toFloat().coerceIn(0f, .99f)) }) { args, _ ->
+                    source.tracks.forEachIndexed { index, track -> addTrackMetadata(args, source, track, index, encoding.format) }
+                    addContainerMetadata(args, source, encoding.format)
+                }
+                if (copied) return access.publishDocument(temp, uri, target.name, target.mimeType, date, token).copy(streamCopied = true)
+            }
             val video = source.videoStream ?: throw IOException("The source has no video stream")
             val geometry = videoGeometry(video, encoding.resolution, encoding.frameRate.value)
             val fps = frameRateValue(geometry.fps) ?: 30.0
             val ranges = videoFrameRanges(edit.kept, fps)
             val duration = (ranges.sumOf { it.end - it.start } / fps * 1000).roundToLong().coerceAtLeast(1)
             val graph = videoEditGraph(source, geometry, fps, ranges, encoding)
-            val temp = File.createTempFile("edited-video-", ".${encoding.format.extension}", cache)
-            staged = temp
             val automaticCodec = if (AppendVideoCodec.H264.available(encoding.format, deviceVideoEncoders())) {
                 AppendVideoCodec.H264
             } else AppendVideoCodec.MPEG4
@@ -63,7 +76,7 @@ internal class VideoEdits(context: Context) {
                 render(source, geometry, graph, AppendVideoCodec.MPEG4, encoding, temp, duration, token, onProgress)
             }
             return access.publishDocument(temp, uri, target.name, target.mimeType,
-                source.modified.takeIf { preserveModified }, token)
+                date, token).copy(streamCopied = false)
         } catch (ex: Exception) {
             access.deleteIncomplete(uri, ex)
             throw ex
@@ -98,21 +111,10 @@ internal class VideoEdits(context: Context) {
             if (encoding.audioCodec == AppendVideoAudio.OPUS) {
                 args += opusSurroundArgs(channels ?: track.channels ?: 2, ":a:$index")
             }
-            track.language?.let { args += listOf("-metadata:s:a:$index", "language=$it") }
-            val titleKey = if (encoding.format == AppendVideoFormat.MP4) "handler_name" else "title"
-            track.title?.let { args += listOf("-metadata:s:a:$index", "$titleKey=$it") }
-            val input = source.info.streams.orEmpty().firstOrNull { it.index?.toInt() == track.index }
-            val dispositions = input?.allProperties?.optJSONObject("disposition")?.let { flags ->
-                flags.keys().asSequence().filter { flags.optInt(it) == 1 }.joinToString("+")
-            }.orEmpty()
-            args += listOf("-disposition:a:$index", dispositions.ifEmpty { "0" })
+            addTrackMetadata(args, source, track, index, encoding.format)
         }
         if (source.tracks.isNotEmpty()) args += listOf("-c:a", encoding.audioCodec.encoder)
-        val tagContainer = if (encoding.format == AppendVideoFormat.MP4) TagContainer.MP4 else TagContainer.MKV
-        for ((key, value) in textTags(tagContainer, source.tags)) {
-            args += listOf("-metadata", "$key=$value")
-        }
-        if (encoding.format == AppendVideoFormat.MP4) args += listOf("-movflags", "+faststart")
+        addContainerMetadata(args, source, encoding.format)
         args += listOf("-f", encoding.format.muxer, temp.absolutePath)
         val session = runFfmpeg(args, token) { time ->
             if (time > 0) onProgress((time / duration).toFloat().coerceIn(0f, .99f))
@@ -128,6 +130,25 @@ internal class VideoEdits(context: Context) {
             streams.count { it.type == "audio" } != source.tracks.size) {
             throw IOException("The edited video did not contain the expected streams")
         }
+    }
+
+    private fun addTrackMetadata(args: MutableList<String>, source: SourceVideo, track: AudioTrack, index: Int, format: AppendVideoFormat) {
+        track.language?.let { args += listOf("-metadata:s:a:$index", "language=$it") }
+        val titleKey = if (format == AppendVideoFormat.MP4) "handler_name" else "title"
+        track.title?.let { args += listOf("-metadata:s:a:$index", "$titleKey=$it") }
+        val input = source.info.streams.orEmpty().firstOrNull { it.index?.toInt() == track.index }
+        val dispositions = input?.allProperties?.optJSONObject("disposition")?.let { flags ->
+            flags.keys().asSequence().filter { flags.optInt(it) == 1 }.joinToString("+")
+        }.orEmpty()
+        args += listOf("-disposition:a:$index", dispositions.ifEmpty { "0" })
+    }
+
+    private fun addContainerMetadata(args: MutableList<String>, source: SourceVideo, format: AppendVideoFormat) {
+        val tagContainer = if (format == AppendVideoFormat.MP4) TagContainer.MP4 else TagContainer.MKV
+        for ((key, value) in textTags(tagContainer, source.tags)) {
+            args += listOf("-metadata", "$key=$value")
+        }
+        if (format == AppendVideoFormat.MP4) args += listOf("-movflags", "+faststart")
     }
 }
 

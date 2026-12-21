@@ -56,6 +56,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
     private val access = MediaAccess(app)
     private val resolver = app.contentResolver
     private val preferences = app.getSharedPreferences("studio", Context.MODE_PRIVATE)
+    private val recentFiles = RecentFiles(resolver, preferences)
     private val cache = app.cacheDir
     private var operation: ExportCancellation? = null
     val videoEncoders by lazy { deviceVideoEncoders() }
@@ -140,6 +141,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             try {
                 val output = withContext(Dispatchers.IO) { append(snapshot, uri, token) }
+                recentFiles.record(output)
                 state = state.copy(output = output)
             } catch (ex: CancellationException) {
                 if (!token.requested) throw ex

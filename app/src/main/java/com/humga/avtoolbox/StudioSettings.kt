@@ -39,9 +39,10 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
     var editTemplate by rememberSaveable { mutableStateOf(false) }
     val demo = state.source
     val demoTrack = demo?.tracks?.firstOrNull()
+    val demoFormat = state.defaultFormat ?: matchingAudioFormat(demoTrack?.codec) ?: AudioFormat.MP3
     val example = exportName(
         state.filenameTemplate, demo?.name ?: "Interview.mp4", demoTrack?.number ?: 1,
-        demoTrack?.language ?: "eng", state.defaultFormat.extension,
+        demoTrack?.language ?: "eng", demoFormat.extension,
     )
     Column(
         Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -49,17 +50,17 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
     ) {
         state.error?.let { ErrorCard(it, model::clearError) }
         EncodingCard("Default audio encoding") {
-            MediaOption("Extraction format", state.defaultFormat, videoAudioFormats, AudioFormat::label,
+            MediaOption("Extraction format", state.defaultFormat, listOf(null) + AudioFormat.entries, { it?.label ?: "Match source" },
                 !state.busy, change = model::setDefaultFormat)
             MediaOption("Audio Save As format", state.defaultAudioSaveFormat, listOf(null) + AudioFormat.entries,
                 { it?.label ?: "Match source" }, !state.busy, change = model::setDefaultAudioSaveFormat)
             HorizontalDivider(color = Line)
             AudioEncodingFields(state.defaultAudioEncoding, state.defaultFormat, !state.busy,
-                defaults = true, change = model::setDefaultAudioEncoding)
+                defaults = true, sourceTracks = demo?.tracks.orEmpty(), change = model::setDefaultAudioEncoding)
         }
         EncodingCard("Default video encoding") {
             VideoEditEncodingFields(state.defaultVideoEncoding, model.videoEncoders, hasAudio = true,
-                enabled = !state.busy, change = model::setDefaultVideoEncoding)
+                enabled = !state.busy, source = demo, change = model::setDefaultVideoEncoding)
         }
         SettingsHeading("File dates")
         Column(Modifier.fillMaxWidth().card().padding(horizontal = 13.dp, vertical = 6.dp)) {
@@ -107,7 +108,7 @@ internal fun StudioSettings(model: StudioModel, chooseFolder: () -> Unit) {
             current = state.filenameTemplate,
             preview = { template ->
                 exportName(template, demo?.name ?: "Interview.mp4", demoTrack?.number ?: 1,
-                    demoTrack?.language ?: "eng", state.defaultFormat.extension)
+                    demoTrack?.language ?: "eng", demoFormat.extension)
             },
             save = {
                 model.setFilenameTemplate(it)
