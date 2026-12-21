@@ -33,6 +33,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -61,12 +62,17 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
+import java.util.concurrent.CancellationException
 
 private data class PreviewAudio(
     val group: Tracks.Group,
     val index: Int,
     val label: String,
+    val streamIndex: Int?,
 ) {
     val selected: Boolean get() = group.isTrackSelected(index)
     val supported: Boolean get() = group.isTrackSupported(index)
@@ -83,6 +89,10 @@ internal fun VideoPreview(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val scope = rememberCoroutineScope()
+    val mediaTools = remember(context, source.uri) { TimelineMedia(context) }
+    val steppingToken = remember(source.uri) { ExportCancellation() }
+    DisposableEffect(steppingToken) { onDispose { steppingToken.cancel() } }
     val player = remember(source.uri) {
         ExoPlayer.Builder(context).build().apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
@@ -104,8 +114,70 @@ internal fun VideoPreview(
     var ratio by remember(source.uri) { mutableFloatStateOf(16f / 9f) }
     var choices by remember(source.uri) { mutableStateOf(emptyList<PreviewAudio>()) }
     var menuOpen by remember { mutableStateOf(false) }
+    var loop by remember(source.uri) { mutableStateOf<MediaRange?>(null) }
+    var stepping by remember(source.uri) { mutableStateOf(false) }
+    var lastFrameUs by remember(source.uri) { mutableStateOf<Long?>(null) }
+    var frameError by remember(source.uri) { mutableStateOf(false) }
+    var seekGeneration by remember(source.uri) { mutableLongStateOf(0L) }
     val kept = remember(edit) { edit?.takeIf { it.changed }?.kept.orEmpty() }
-    val requested = if (previewEdits) kept else emptyList()
+    val loopRanges = loop?.takeIf { it in edit?.cuts.orEmpty() }?.let { loopAtCut(kept, it) }.orEmpty()
+    val requested = loopRanges.ifEmpty { if (previewEdits) kept else emptyList() }
+
+    fun seekSource(time: Long) {
+        if (ready && player.isCurrentMediaItemSeekable) {
+            seekGeneration++
+            lastFrameUs = null
+            frameError = false
+            player.seekTo(activeRanges.previewTime(time))
+        }
+    }
+
+    fun step(direction: Int) {
+        if (!ready || !player.isCurrentMediaItemSeekable || stepping) return
+        val durationUs = (edit?.duration ?: return) * 1_000L
+        val ranges = activeRanges
+        val generation = seekGeneration
+        val at = lastFrameUs ?: (ranges.sourceTime(player.currentPosition) * 1_000L + 500L)
+        player.pause()
+        stepping = true
+        frameError = false
+        scope.launch {
+            try {
+                val target = withContext(Dispatchers.IO) {
+                    var pivot = at
+                    var retainedFrame: Long? = null
+                    while (retainedFrame == null) {
+                        val frame = mediaTools.stepFrame(source, pivot, direction, durationUs, steppingToken) ?: break
+                        if (ranges.isEmpty() || ranges.any { frame / 1_000L in it.start until it.end }) {
+                            retainedFrame = frame
+                        } else if (direction > 0) {
+                            val next = ranges.firstOrNull { it.start * 1_000L > frame } ?: break
+                            pivot = next.start * 1_000L - 1
+                        } else {
+                            val previous = ranges.lastOrNull { it.end * 1_000L <= frame } ?: break
+                            pivot = previous.end * 1_000L
+                        }
+                    }
+                    retainedFrame
+                }
+                if (activeRanges == ranges && ready && generation == seekGeneration) {
+                    if (target != null) {
+                        lastFrameUs = target
+                        val time = target / 1_000L
+                        position = time
+                        player.seekTo(ranges.previewTime(time))
+                    } else frameError = true
+                }
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: Exception) {
+                Log.w(LOG_TAG, "Stepping through video frames for ${source.name}", ex)
+                if (generation == seekGeneration) frameError = true
+            } finally {
+                stepping = false
+            }
+        }
+    }
 
     DisposableEffect(player, lifecycle) {
         fun select(choice: PreviewAudio) {
@@ -128,6 +200,10 @@ internal fun VideoPreview(
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 playRequested = playWhenReady
+                if (playWhenReady) {
+                    seekGeneration++
+                    lastFrameUs = null
+                }
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -165,13 +241,19 @@ internal fun VideoPreview(
         }
     }
 
-    LaunchedEffect(player, requested) {
-        if (player.mediaItemCount > 0 && requested == activeRanges) return@LaunchedEffect
+    LaunchedEffect(player, requested, loopRanges.isNotEmpty()) {
+        val looping = loopRanges.isNotEmpty()
+        val repeatMode = if (looping) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+        if (player.mediaItemCount > 0 && requested == activeRanges && repeatMode == player.repeatMode) return@LaunchedEffect
         if (requested.isNotEmpty() && activeRanges.isNotEmpty()) delay(180)
-        val wasPlaying = player.playWhenReady && !ended && !exportActive
+        val wasPlaying = (looping || player.playWhenReady && !ended) && !exportActive
         val media = MediaItem.fromUri(source.uri)
         val previousPosition = position
         activeRanges = requested
+        seekGeneration++
+        player.repeatMode = repeatMode
+        lastFrameUs = null
+        frameError = false
         ready = false
         ended = false
         failure = false
@@ -189,7 +271,7 @@ internal fun VideoPreview(
                 builder.add(media.buildUpon().setClippingConfiguration(clip).build(), range.length)
             }
             duration = requested.sumOf { it.length }
-            val target = requested.previewTime(previousPosition).takeIf { it < duration } ?: 0L
+            val target = if (looping) 0L else requested.previewTime(previousPosition).takeIf { it < duration } ?: 0L
             position = requested.sourceTime(target)
             player.setMediaSource(builder.build(), target)
         }
@@ -258,7 +340,7 @@ internal fun VideoPreview(
                     value = drag ?: progress,
                     onValueChange = { drag = it },
                     onValueChangeFinished = {
-                        drag?.let { player.seekTo((it * duration).toLong()) }
+                        drag?.let { seekSource(activeRanges.sourceTime((it * duration).toLong())) }
                         drag = null
                     },
                     modifier = Modifier.weight(1f).semantics {
@@ -317,10 +399,17 @@ internal fun VideoPreview(
         }
         if (edit != null) {
             HorizontalDivider(color = Line)
-            TimelineEditor(edit, position, !exportActive, updateEdit,
-                previewEdited = previewEdits && kept.isNotEmpty(), togglePreview = { previewEdits = !previewEdits }) { time ->
-                if (ready && player.isCurrentMediaItemSeekable) player.seekTo(activeRanges.previewTime(time))
-            }
+            val waveformStream = choices.firstOrNull { it.selected }?.streamIndex ?: source.tracks.firstOrNull()?.index
+            val frameStep = if (source.hasVideo && ready && !stepping && player.isCurrentMediaItemSeekable) ::step else null
+            TimelineEditor(source, waveformStream, edit, position, !exportActive, updateEdit,
+                previewEdited = previewEdits && kept.isNotEmpty() && loopRanges.isEmpty(),
+                togglePreview = {
+                    previewEdits = loopRanges.isNotEmpty() || !previewEdits
+                    loop = null
+                }, loop = loop.takeIf { loopRanges.isNotEmpty() }, toggleLoop = { loop = it }, stepFrame = frameStep,
+                seek = ::seekSource)
+            if (frameError) Text("No frame to step to here.", Modifier.padding(horizontal = 13.dp, vertical = 5.dp), color = Muted,
+                style = MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -366,7 +455,7 @@ private fun previewChoices(tracks: Tracks, export: List<AudioTrack>): List<Previ
         val name = corresponding?.label ?: format.label ?: languageName(format.language) ?: "Track ${ordinal + 1}"
         val matchedNumber = corresponding?.number ?: ordinal + 1
         val label = if (name == "Track $matchedNumber") name else "$matchedNumber · $name"
-        PreviewAudio(group, index, label)
+        PreviewAudio(group, index, label, corresponding?.index)
     }
 }
 

@@ -39,6 +39,7 @@ internal class VideoEdits(context: Context) {
         preserveModified: Boolean,
         token: ExportCancellation,
         onProgress: (Float) -> Unit,
+        journal: OutputJournal,
     ): AudioOutput {
         if (uri == source.uri) throw IOException("Choose a new output file")
         val target = editedVideoDestination(source, encoding.format)
@@ -55,7 +56,8 @@ internal class VideoEdits(context: Context) {
                     source.tracks.forEachIndexed { index, track -> addTrackMetadata(args, source, track, index, encoding.format) }
                     addContainerMetadata(args, source, encoding.format)
                 }
-                if (copied) return access.publishDocument(temp, uri, target.name, target.mimeType, date, token).copy(streamCopied = true)
+                if (copied) return access.publish(temp,
+                    PendingOutput(uri, target.name, target.mimeType, temp.length(), date, copied = true), token, journal)
             }
             val video = source.videoStream ?: throw IOException("The source has no video stream")
             val geometry = videoGeometry(video, encoding.resolution, encoding.frameRate.value)
@@ -75,11 +77,8 @@ internal class VideoEdits(context: Context) {
                 Log.w(LOG_TAG, "Retrying edited video ${source.name} with the software encoder", ex)
                 render(source, geometry, graph, AppendVideoCodec.MPEG4, encoding, temp, duration, token, onProgress)
             }
-            return access.publishDocument(temp, uri, target.name, target.mimeType,
-                date, token).copy(streamCopied = false)
-        } catch (ex: Exception) {
-            access.deleteIncomplete(uri, ex)
-            throw ex
+            return access.publish(temp,
+                PendingOutput(uri, target.name, target.mimeType, temp.length(), date, copied = false), token, journal)
         } finally {
             staged?.delete()
         }

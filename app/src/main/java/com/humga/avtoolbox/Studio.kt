@@ -38,7 +38,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarDuration
@@ -48,6 +47,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,13 +80,16 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.flow.first
 
 private val CardShape = RoundedCornerShape(19.dp)
-private enum class StudioPage { EXTRACT, METADATA, SETTINGS, APPEND, ABOUT }
+private enum class StudioPage { EXTRACT, METADATA, SETTINGS, APPEND, ABOUT, EXPORTS }
 
 @Composable
 internal fun Studio(
     model: StudioModel,
     metadata: MetadataModel,
     append: AppendModel,
+    showExports: Long,
+    notificationsOff: Boolean,
+    enableNotifications: () -> Unit,
     chooseVideo: () -> Unit,
     chooseAudio: () -> Unit,
     chooseAppendFiles: (AppendKind) -> Unit,
@@ -104,6 +107,16 @@ internal fun Studio(
 ) {
     val state = model.state
     var page by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
+    val jobs by BackgroundExports.jobs.collectAsStateWithLifecycle()
+    var lastExportRequest by rememberSaveable { mutableStateOf(0L) }
+    var historyFrom by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
+    LaunchedEffect(showExports) {
+        if (showExports != 0L && lastExportRequest != showExports) {
+            lastExportRequest = showExports
+            historyFrom = StudioPage.EXTRACT
+            page = StudioPage.EXPORTS
+        }
+    }
     var aboutFrom by rememberSaveable { mutableStateOf(StudioPage.EXTRACT) }
     var pendingTagFile by rememberSaveable { mutableStateOf<Uri?>(null) }
     var closeFile by rememberSaveable { mutableStateOf(false) }
@@ -127,7 +140,17 @@ internal fun Studio(
             model.openExternalMedia()
         }
     }
-    val goBack = { page = if (page == StudioPage.ABOUT) aboutFrom else StudioPage.EXTRACT }
+    val goBack = {
+        page = when (page) {
+            StudioPage.ABOUT -> aboutFrom
+            StudioPage.EXPORTS -> historyFrom
+            else -> StudioPage.EXTRACT
+        }
+    }
+    val openHistory = {
+        historyFrom = page
+        page = StudioPage.EXPORTS
+    }
     val currentUri = state.source?.uri
     LaunchedEffect(currentUri) { scroll.scrollTo(0) }
     fun openTagEditor(uri: Uri?) {
@@ -155,6 +178,7 @@ internal fun Studio(
                     (!metadata.state.busy || currentUri == null || currentUri == metadata.state.source?.uri),
                 openTags = { openTagEditor(currentUri) },
                 openSettings = { page = StudioPage.SETTINGS },
+                openHistory = openHistory,
                 openAbout = {
                     aboutFrom = page
                     page = StudioPage.ABOUT
@@ -167,12 +191,16 @@ internal fun Studio(
                 StudioAbout(state.utc, model::setUtc)
             } else if (page == StudioPage.METADATA) {
                 MetadataEditor(metadata, chooseTagFile, chooseTagDestination, chooseArtwork, openTagged, shareTagged)
+            } else if (page == StudioPage.EXPORTS) {
+                ExportHistory(jobs, state.utc, notificationsOff, enableNotifications, openOutput, shareOutputs) { openTagEditor(it.uri) }
             } else if (page == StudioPage.APPEND) {
-                AppendScreen(append, chooseAppendFiles, chooseAppendDestination, openOutput, shareOutputs)
+                AppendScreen(append, jobs.firstOrNull { it.id == append.state.lastExportId }, state.utc, chooseAppendFiles,
+                    chooseAppendDestination, openOutput, shareOutputs) { openTagEditor(it.uri) }
             } else {
                 val source = state.source
-                LaunchedEffect(state.result, state.editedVideo, source) {
-                    if (state.result != null || state.editedVideo != null) {
+                val lastJob = jobs.firstOrNull { it.id == state.lastExportId }
+                LaunchedEffect(lastJob?.id, source) {
+                    if (lastJob != null) {
                         snapshotFlow { scroll.maxValue }.first { it != Int.MAX_VALUE }
                         scroll.animateScrollTo(scroll.maxValue)
                     }
@@ -225,12 +253,9 @@ internal fun Studio(
                                 }
                             }
                         }
-                        state.result?.let { result ->
-                            ResultCard(result, openOutput, shareOutputs, !metadata.state.busy) { output ->
-                                openTagEditor(output.uri)
-                            }
+                        lastJob?.let { job ->
+                            ExportJobCard(job, state.utc, openOutput, shareOutputs) { openTagEditor(it.uri) }
                         }
-                        state.editedVideo?.let { output -> EditedVideoResult(output, openOutput, shareOutputs) }
                     }
                     Spacer(Modifier.height(4.dp))
                 }
@@ -238,12 +263,12 @@ internal fun Studio(
                     ExportBar(
                         state,
                         start = {
-                            if (!source.hasVideo) model.audioDestination()?.let(chooseAudioDestination)
+                            if (!source.hasVideo) model.prepareExport(StudioExport.AUDIO)
                             else if (state.folder == null && Build.VERSION.SDK_INT < 29) chooseFolder(true)
-                            else model.startExport()
+                            else model.prepareExport(StudioExport.EXTRACT)
                         },
-                        saveVideo = { model.videoDestination()?.let(chooseVideoDestination) },
-                        cancel = model::cancelExport,
+                        saveVideo = { model.prepareExport(StudioExport.VIDEO) },
+                        cancel = model::dismissExport,
                     )
                 }
             }
@@ -273,9 +298,14 @@ internal fun Studio(
             }
         }
     }
-    state.copyAdjustments?.let { adjustments ->
-        CopyTimingDialog(adjustments, keepCopy = { model.chooseCopy(true) }, reencode = { model.chooseCopy(false) },
-            cancel = model::cancelExport)
+    state.preparedExport?.let { prepared ->
+        ExportSummary(prepared.plan, model::dismissExport) { useCopy ->
+            val destination = model.confirmExport(useCopy)
+            if (destination != null) {
+                if (prepared.operation == StudioExport.VIDEO) chooseVideoDestination(destination)
+                else chooseAudioDestination(destination)
+            }
+        }
     }
     pendingTagFile?.let { uri ->
         AlertDialog(
@@ -370,48 +400,12 @@ private fun RecentFileList(files: List<RecentFile>, enabled: Boolean, open: (Uri
 }
 
 @Composable
-private fun CopyTimingDialog(adjustments: List<CopyAdjustment>, keepCopy: () -> Unit, reencode: () -> Unit, cancel: () -> Unit) {
-    val canCopy = adjustments.any { it.canCopy }
-    AlertDialog(
-        onDismissRequest = cancel,
-        title = { Text("Stream copy changes the timing") },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Stream copy moves cut points to the closest available keyframes or audio packets.")
-                if (adjustments.size > 1) Text("Total if every cut used stream copy", color = Lilac)
-                Text("Time added  +${copyDelta(adjustments.sumOf { it.addedUs })}", color = Paper)
-                Text("Time removed  −${copyDelta(adjustments.sumOf { it.lostUs })}", color = Paper)
-                if (adjustments.size > 1) {
-                    adjustments.forEach { item ->
-                        val timing = if (item.canCopy) "+${copyDelta(item.addedUs)} / −${copyDelta(item.lostUs)}" else "Re-encode required"
-                        Text("${item.label}  $timing", color = Muted)
-                    }
-                }
-                if (!canCopy) Text("The closest boundaries leave no media to copy. Re-encode to keep this selection.")
-            }
-        },
-        confirmButton = { TextButton(onClick = reencode) { Text("Re-encode") } },
-        dismissButton = {
-            Row {
-                TextButton(onClick = cancel) { Text("Cancel") }
-                if (canCopy) TextButton(onClick = keepCopy) { Text("Use stream copy") }
-            }
-        },
-    )
-}
-
-private fun copyDelta(micros: Long): String = when {
-    micros == 0L -> "0 ms"
-    micros < 1_000L -> "<1 ms"
-    else -> exactTimestamp((micros + 500L) / 1_000L)
-}
-
-@Composable
 private fun StudioBar(
     page: StudioPage,
     tagsEnabled: Boolean,
     openTags: () -> Unit,
     openSettings: () -> Unit,
+    openHistory: () -> Unit,
     openAbout: () -> Unit,
     goBack: () -> Unit,
 ) {
@@ -427,9 +421,14 @@ private fun StudioBar(
                 StudioPage.METADATA -> "Metadata"
                 StudioPage.APPEND -> "Append files"
                 StudioPage.ABOUT -> "About"
+                StudioPage.EXPORTS -> "Export history"
                 StudioPage.EXTRACT -> "AVToolbox"
             }
             Text(title, color = Paper, style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() })
+            if (page == StudioPage.APPEND) {
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = openHistory) { Glyph(Mark.DOWNLOAD, Lilac, 19.dp, "Export history") }
+            }
             if (page == StudioPage.SETTINGS) {
                 Spacer(Modifier.weight(1f))
                 TextButton(onClick = openAbout) { Text("About") }
@@ -447,6 +446,9 @@ private fun StudioBar(
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             TextButton(onClick = openTags, enabled = tagsEnabled, contentPadding = PaddingValues(horizontal = 7.dp)) {
                 Text("Edit tags", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(onClick = openHistory, modifier = Modifier.size(40.dp)) {
+                Glyph(Mark.DOWNLOAD, Lilac, 19.dp, "Export history")
             }
             IconButton(onClick = openSettings) {
                 Box(Modifier.size(38.dp).border(1.dp, Line, CircleShape), contentAlignment = Alignment.Center) {
@@ -680,10 +682,9 @@ private fun OutputOptions(state: StudioState, chooseFormat: (AudioFormat?) -> Un
 
 @Composable
 private fun ExportBar(state: StudioState, start: () -> Unit, saveVideo: () -> Unit, cancel: () -> Unit) {
-    val progress = state.progress
     HorizontalDivider(color = Line)
     Column(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 8.dp)) {
-        if (progress == null) {
+        if (!state.preparingExport) {
             val count = state.selected.size
             val canSave = !state.busy && state.edit?.kept?.isEmpty() != true
             if (state.hasVideoEdits) {
@@ -709,126 +710,9 @@ private fun ExportBar(state: StudioState, start: () -> Unit, saveVideo: () -> Un
             }
         } else {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                    val label = when {
-                        progress.cancelling -> "Cancelling…"
-                        progress.checkingCopy -> "Checking stream-copy boundaries…"
-                        progress.trackNumber == null -> "Saving edited video…"
-                        else -> "Exporting track ${progress.trackNumber}"
-                    }
-                    Text(label, color = Paper, style = MaterialTheme.typography.titleMedium)
-                    if (progress.trackNumber != null) {
-                        Text("${progress.completed} of ${progress.total} processed", color = Muted,
-                            style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                TextButton(enabled = !progress.cancelling, onClick = cancel) { Text("Cancel") }
-            }
-            if (progress.fraction == null) {
-                LinearProgressIndicator(Modifier.fillMaxWidth(), color = Lime, trackColor = Raised)
-            } else {
-                LinearProgressIndicator(
-                    progress = { (progress.completed + progress.fraction) / progress.total },
-                    modifier = Modifier.fillMaxWidth(),
-                    color = Lime,
-                    trackColor = Raised,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun EditedVideoResult(output: AudioOutput, open: (AudioOutput) -> Unit, share: (List<AudioOutput>) -> Unit) {
-    Column(Modifier.fillMaxWidth().card().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Glyph(Mark.CHECK, Lime)
-            Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                Text("Edited video saved", Modifier.semantics { heading() }, color = Paper,
-                    style = MaterialTheme.typography.titleMedium)
-                Text(output.name, color = Muted, style = MaterialTheme.typography.bodyMedium)
-                output.streamCopied?.let { copied ->
-                    Text(if (copied) "Stream copied" else "Re-encoded", color = Muted, style = MaterialTheme.typography.bodySmall)
-                }
-            }
-            IconButton(onClick = { share(listOf(output)) }) {
-                Glyph(Mark.SHARE, Lime, description = "Share edited video")
-            }
-        }
-        if (!output.modifiedPreserved) {
-            Text("The provider couldn’t preserve the modified date.", color = Muted,
-                style = MaterialTheme.typography.bodySmall)
-        }
-        TextButton(onClick = { open(output) }) { Text("Open video") }
-    }
-}
-
-@Composable
-private fun ResultCard(
-    result: ExportResult,
-    open: (AudioOutput) -> Unit,
-    share: (List<AudioOutput>) -> Unit,
-    editEnabled: Boolean,
-    editTags: (AudioOutput) -> Unit,
-) {
-    val title = when {
-        result.cancelled -> "Export cancelled"
-        result.outputs.isEmpty() -> "Export failed"
-        result.outputs.size == 1 -> "1 audio file saved"
-        else -> "${result.outputs.size} audio files saved"
-    }
-    Column(Modifier.fillMaxWidth().card().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (result.outputs.isNotEmpty()) Glyph(Mark.CHECK, Lime)
-            Column(Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }) {
-                Text(title, Modifier.semantics { heading() }, color = if (result.outputs.isNotEmpty()) Paper else Warning,
-                    style = MaterialTheme.typography.titleMedium)
-                if (result.outputs.isNotEmpty()) Text(result.folder, color = Muted, style = MaterialTheme.typography.bodySmall)
-            }
-            if (result.outputs.isNotEmpty()) {
-                IconButton(onClick = { share(result.outputs) }) {
-                    Glyph(Mark.SHARE, Lime, description = "Share exported audio")
-                }
-            }
-        }
-        if (result.failed.isNotEmpty()) {
-            val tracks = result.failed.joinToString()
-            Text("Couldn’t save audio for track ${if (result.failed.size == 1) tracks else "numbers $tracks"}.",
-                color = Warning, style = MaterialTheme.typography.bodyMedium)
-        }
-        if (result.outputs.any { !it.modifiedPreserved }) {
-            Text("The provider couldn’t preserve the modified date on every output.", color = Muted,
-                style = MaterialTheme.typography.bodySmall)
-        }
-        result.outputs.forEach { output ->
-            HorizontalDivider(color = Line)
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    Modifier.weight(1f).clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClickLabel = "Open audio file") { open(output) }
-                        .heightIn(min = 48.dp).padding(horizontal = 5.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Glyph(Mark.FILE, Lilac, 17.dp)
-                    Column(Modifier.weight(1f)) {
-                        Text(output.name, color = Paper, style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        output.streamCopied?.let { copied ->
-                            Text(if (copied) "Stream copied" else "Re-encoded", color = Muted, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                    Glyph(Mark.PLAY, Muted, 14.dp)
-                }
-                TextButton(
-                    enabled = editEnabled,
-                    onClick = { editTags(output) },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.semantics { contentDescription = "Edit tags for ${output.name}" },
-                ) { Text("Edit tags", style = MaterialTheme.typography.labelMedium) }
+                CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp, color = Lime)
+                Text("Checking export options…", Modifier.weight(1f).padding(start = 10.dp), color = Paper)
+                TextButton(onClick = cancel) { Text("Cancel") }
             }
         }
     }

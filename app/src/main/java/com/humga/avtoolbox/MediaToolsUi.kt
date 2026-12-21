@@ -19,7 +19,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -92,15 +91,25 @@ internal fun <T> MediaOption(
 @Composable
 internal fun AppendScreen(
     model: AppendModel,
+    job: ExportJob?,
+    utc: Boolean,
     chooseFiles: (AppendKind) -> Unit,
     chooseDestination: (TagDestination) -> Unit,
     open: (AudioOutput) -> Unit,
     share: (List<AudioOutput>) -> Unit,
+    editTags: (AudioOutput) -> Unit,
 ) {
     val state = model.state
     val scroll = rememberScrollState()
-    LaunchedEffect(state.output, state.error) {
-        if (state.output != null || state.error != null) scroll.scrollTo(0)
+    var review by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(job?.id, state.error) {
+        if (job != null || state.error != null) scroll.scrollTo(0)
+    }
+    if (review && state.items.size >= 2) {
+        ExportSummary(appendPlan(state), dismiss = { review = false }) { copy ->
+            review = false
+            model.destination(copy)?.let(chooseDestination)
+        }
     }
     Column {
         Column(
@@ -108,17 +117,7 @@ internal fun AppendScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             state.error?.let { ErrorCard(it, model::clearError) }
-            state.output?.let { output ->
-                Column(Modifier.fillMaxWidth().card().padding(12.dp)) {
-                    Text(output.name, color = Paper, style = MaterialTheme.typography.titleMedium)
-                    state.method?.let { Text(it.resultLabel, color = Lime, style = MaterialTheme.typography.labelMedium) }
-                    if (!output.modifiedPreserved) Text("The provider couldn’t preserve the modified date.", color = Muted)
-                    Row {
-                        TextButton(onClick = { open(output) }) { Text("Open") }
-                        TextButton(onClick = { share(listOf(output)) }) { Text("Share") }
-                    }
-                }
-            }
+            job?.let { ExportJobCard(it, utc, open, share, editTags) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 AppendKind.entries.forEach { kind ->
                     FilterChip(selected = state.kind == kind, enabled = !state.busy && state.items.isEmpty(),
@@ -147,19 +146,8 @@ internal fun AppendScreen(
         }
         HorizontalDivider(color = Line)
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
-            if (state.running) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    val label = if (state.cancelling) "Cancelling…" else state.method?.progressLabel ?: "Preparing…"
-                    Text(label, Modifier.weight(1f), color = Paper)
-                    TextButton(enabled = !state.cancelling, onClick = model::cancel) { Text("Cancel") }
-                }
-                val fraction = state.progress
-                if (fraction == null) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Lime)
-                else LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth(), color = Lime)
-            } else {
-                StudioButton("Append and save as", Mark.DOWNLOAD, enabled = state.items.size >= 2 && !state.busy,
-                    onClick = { model.destination()?.let(chooseDestination) })
-            }
+            StudioButton("Append and save as", Mark.DOWNLOAD, enabled = state.items.size >= 2 && !state.busy,
+                onClick = { review = true })
         }
     }
 }

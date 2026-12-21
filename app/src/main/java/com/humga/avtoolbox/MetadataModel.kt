@@ -101,11 +101,16 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
 
     fun restoreOriginal() {
         val recovery = state.recovery ?: return
+        if (state.busy) return
         load(recovery.uri, recovery)
     }
 
     private fun load(uri: Uri, recovery: TagRecovery?) {
         if (state.busy) return
+        if (recovery != null && !BackgroundExports.beginSourceWrite(uri)) {
+            state = state.copy(error = "This file is busy. Try restoring it after the export or edit finishes.")
+            return
+        }
         state = state.copy(loading = true, error = null)
         viewModelScope.launch {
             recentFiles.retain(uri)
@@ -134,6 +139,7 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                 Log.e(LOG_TAG, "Loading the tag engine for $uri", ex)
                 state = state.copy(error = "The media engine couldn’t start on this device.")
             } finally {
+                if (recovery != null) BackgroundExports.endSourceWrite(uri)
                 recentFiles.release(uri)
                 state = state.copy(loading = false)
             }
@@ -210,6 +216,10 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
         if ((edits.isEmpty() && cover == null) || (copyUri == null && !source.canWriteOriginal)) return
         val operation = ExportCancellation()
         val isOriginal = copyUri == null
+        if (isOriginal && !BackgroundExports.beginSourceWrite(source.uri)) {
+            state = state.copy(error = "This file is busy. Try saving its tags after the export or edit finishes.")
+            return
+        }
         cancellation = operation
         state = state.copy(saving = TagSaveProgress(), error = null, saved = null)
         viewModelScope.launch {
@@ -260,6 +270,7 @@ internal class MetadataModel(app: Application) : AndroidViewModel(app) {
                 val fallback = if (isOriginal) "The original couldn’t be saved." else "The tagged copy couldn’t be saved."
                 state = state.copy(error = ex.userMessage(fallback), recovery = recovery)
             } finally {
+                if (isOriginal) BackgroundExports.endSourceWrite(source.uri)
                 recentFiles.release(source.uri)
                 cancellation = null
                 state = state.copy(saving = null)

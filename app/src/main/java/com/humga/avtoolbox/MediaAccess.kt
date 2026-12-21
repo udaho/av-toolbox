@@ -20,6 +20,7 @@ import com.arthenica.ffmpegkit.MediaInformationSession
 import com.arthenica.ffmpegkit.StreamInformation
 import java.io.IOException
 import java.io.File
+import java.io.FileNotFoundException
 import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
@@ -120,31 +121,79 @@ internal class MediaAccess(private val context: Context) {
         }
     }
 
-    fun publishDocument(
-        file: File,
-        uri: Uri,
-        name: String,
-        mimeType: String,
-        modified: Long?,
-        cancellation: ExportCancellation,
-    ): AudioOutput {
-        val output = context.contentResolver.openOutputStream(uri, "wt")
-            ?: throw IOException("Unable to write $uri")
-        output.use { stream -> file.inputStream().use { copyMedia(it, stream, cancellation) } }
-        cancellation.check()
-        val actualName = runCatching { displayName(uri) }.getOrNull() ?: name
-        return AudioOutput(uri, actualName, mimeType, setModified(uri, modified))
+    suspend fun publish(file: File, pending: PendingOutput, cancellation: ExportCancellation,
+        journal: OutputJournal): AudioOutput {
+        try {
+            journal.begin(pending)
+            cancellation.check()
+            val output = context.contentResolver.openOutputStream(pending.uri, "wt")
+                ?: throw IOException("Unable to write ${pending.uri}")
+            output.use { stream -> file.inputStream().use { copyMedia(it, stream, cancellation) } }
+            cancellation.check()
+            return finishPublication(pending)
+        } catch (ex: Exception) {
+            if (deleteIncomplete(pending.uri, ex)) journal.removed(pending.uri)
+            throw ex
+        }
     }
 
-    fun deleteIncomplete(uri: Uri, failure: Exception) {
-        try {
-            if (!DocumentsContract.deleteDocument(context.contentResolver, uri)) {
-                Log.w(LOG_TAG, "Provider did not remove incomplete output $uri")
+    fun recoverPublication(pending: PendingOutput): AudioOutput? {
+        val resolver = context.contentResolver
+        val size = try {
+            val descriptor = resolver.openFileDescriptor(pending.uri, "r") ?: throw IOException("Can’t read ${pending.uri}")
+            descriptor.use { it.statSize }.takeIf { it >= 0 } ?: run {
+                val input = resolver.openInputStream(pending.uri) ?: throw IOException("Can’t read ${pending.uri}")
+                input.buffered().use {
+                    val buffer = ByteArray(64 * 1024)
+                    var length = 0L
+                    while (length <= pending.bytes) {
+                        val read = it.read(buffer)
+                        if (read < 0) break
+                        length += read
+                    }
+                    length
+                }
             }
-        } catch (ex: Exception) {
-            failure.addSuppressed(ex)
-            Log.e(LOG_TAG, "Removing incomplete output $uri", ex)
+        } catch (ex: FileNotFoundException) {
+            if (pending.mediaStore && resolver.query(pending.uri, arrayOf(MediaStore.Audio.Media._ID), null, null, null)
+                    ?.use { !it.moveToFirst() } == true) return null
+            throw ex
         }
+        if (size == pending.bytes) return finishPublication(pending)
+        if (pending.mediaStore && Build.VERSION.SDK_INT >= 29 && resolver.query(pending.uri,
+                arrayOf(MediaStore.Audio.Media.IS_PENDING), null, null, null)?.use { it.moveToFirst() && it.getInt(0) == 1 } == true) {
+            removePublication(pending.uri)
+            return null
+        }
+        throw IOException("The existing file has $size bytes out of ${pending.bytes}; it may have been changed.")
+    }
+
+    private fun finishPublication(pending: PendingOutput): AudioOutput {
+        val uri = pending.uri
+        val name = runCatching { displayName(uri) }.getOrNull() ?: pending.name
+        if (pending.mediaStore && Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
+            if (context.contentResolver.update(uri, values, null, null) != 1) {
+                throw IOException("MediaStore could not publish $uri")
+            }
+        }
+        return AudioOutput(uri, name, pending.mime, setModified(uri, pending.modified), pending.copied)
+    }
+
+    fun removePublication(uri: Uri) {
+        val resolver = context.contentResolver
+        val deleted = if (uri.authority == MediaStore.AUTHORITY) resolver.delete(uri, null, null) == 1
+            else DocumentsContract.deleteDocument(resolver, uri)
+        if (!deleted) throw IOException("The provider did not remove $uri")
+    }
+
+    private fun deleteIncomplete(uri: Uri, failure: Exception): Boolean = try {
+        removePublication(uri)
+        true
+    } catch (ex: Exception) {
+        failure.addSuppressed(ex)
+        Log.e(LOG_TAG, "Removing incomplete output $uri", ex)
+        false
     }
 
     fun removeEmptyDocument(uri: Uri) {

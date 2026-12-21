@@ -254,14 +254,14 @@ internal class AudioFiles(private val context: Context) {
         preserveModified: Boolean,
         cancellation: ExportCancellation,
         onProgress: (Double) -> Unit,
+        journal: OutputJournal,
     ): AudioOutput {
         cancellation.check()
         val temp = File.createTempFile("encoding-", ".${format.extension}", context.cacheDir)
         try {
             val copied = renderTrack(source, track, format, encoding, edit, copyPlan, temp, cancellation, onProgress)
             val name = exportName(nameTemplate, source.name, track.number, track.language, format.extension)
-            return save(temp, name, format, folder, source.modified.takeIf { preserveModified }, cancellation)
-                .copy(streamCopied = copied)
+            return save(temp, name, format, folder, source.modified.takeIf { preserveModified }, copied, cancellation, journal)
         } finally {
             temp.delete()
         }
@@ -278,6 +278,7 @@ internal class AudioFiles(private val context: Context) {
         preserveModified: Boolean,
         cancellation: ExportCancellation,
         onProgress: (Double) -> Unit,
+        journal: OutputJournal,
     ): AudioOutput {
         if (source.uri == destination) throw IOException("Choose a new output file")
         var temp: File? = null
@@ -285,11 +286,8 @@ internal class AudioFiles(private val context: Context) {
             val staged = File.createTempFile("editing-", ".${format.extension}", context.cacheDir)
             temp = staged
             val copied = renderTrack(source, track, format, encoding, edit, copyPlan, staged, cancellation, onProgress)
-            return access.publishDocument(staged, destination, audioSaveName(source, format), format.mimeType,
-                source.modified.takeIf { preserveModified }, cancellation).copy(streamCopied = copied)
-        } catch (ex: Exception) {
-            access.deleteIncomplete(destination, ex)
-            throw ex
+            return access.publish(staged, PendingOutput(destination, audioSaveName(source, format), format.mimeType,
+                staged.length(), source.modified.takeIf { preserveModified }, copied), cancellation, journal)
         } finally {
             temp?.delete()
         }
@@ -414,13 +412,15 @@ internal class AudioFiles(private val context: Context) {
         }
     }
 
-    private fun save(
+    private suspend fun save(
         temp: File,
         name: String,
         format: AudioFormat,
         folder: ExportFolder?,
         modified: Long?,
+        copied: Boolean,
         cancellation: ExportCancellation,
+        journal: OutputJournal,
     ): AudioOutput {
         val pendingUri = if (folder != null) {
             createDocument(folder.uri, name, format.mimeType)
@@ -437,34 +437,8 @@ internal class AudioFiles(private val context: Context) {
         }
         val destination = pendingUri ?: throw IOException("Unable to create $name in the output folder")
 
-        try {
-            val output = resolver.openOutputStream(destination, "w")
-                ?: throw IOException("Unable to open output $destination")
-            output.use { stream ->
-                temp.inputStream().use { input -> copyMedia(input, stream, cancellation) }
-            }
-            cancellation.check()
-            val actualName = access.displayName(destination) ?: name
-            if (folder == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }
-                if (resolver.update(destination, values, null, null) != 1) {
-                    throw IOException("MediaStore could not publish $destination")
-                }
-            }
-            return AudioOutput(destination, actualName, format.mimeType, access.setModified(destination, modified))
-        } catch (ex: Exception) {
-            try {
-                if (folder != null) {
-                    DocumentsContract.deleteDocument(resolver, destination)
-                } else {
-                    resolver.delete(destination, null, null)
-                }
-            } catch (cleanup: Exception) {
-                ex.addSuppressed(cleanup)
-                Log.e(LOG_TAG, "Deleting incomplete audio $destination", cleanup)
-            }
-            throw ex
-        }
+        val pending = PendingOutput(destination, name, format.mimeType, temp.length(), modified, copied, mediaStore = folder == null)
+        return access.publish(temp, pending, cancellation, journal)
     }
 
     private fun createDocument(tree: Uri, name: String, mimeType: String): Uri? {
@@ -487,7 +461,7 @@ internal class AudioFiles(private val context: Context) {
     }
 }
 
-private fun String?.nonBlank(): String? = this?.trim()?.takeIf { it.isNotBlank() && it != "null" }
+internal fun String?.nonBlank(): String? = this?.trim()?.takeIf { it.isNotBlank() && it != "null" }
 
 private val fileNameCharacters = Regex("""[\p{Cc}<>:"/\\|?*]""")
 internal val filenameTokens = Regex("""\{(video|track|language)\}""")

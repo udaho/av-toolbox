@@ -1,11 +1,17 @@
 ﻿package com.humga.avtoolbox
 
 import android.app.Activity
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ContentResolver
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Build
+import android.os.SystemClock
+import android.provider.DocumentsContract
+import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -16,23 +22,55 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 
 class MainActivity : ComponentActivity() {
     private val model: StudioModel by viewModels()
     private val metadata: MetadataModel by viewModels()
     private val append: AppendModel by viewModels()
+    private var showExports by mutableStateOf(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BackgroundExports.initialize(this)
         if (savedInstanceState == null) receiveMedia(intent)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         setContent {
+            val notificationPermission = android.Manifest.permission.POST_NOTIFICATIONS
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            fun notificationsDisabled(): Boolean {
+                if (!notificationManager.areNotificationsEnabled()) return true
+                return Build.VERSION.SDK_INT >= 26 &&
+                    notificationManager.getNotificationChannel(EXPORT_CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+            }
+            var notificationsOff by remember { mutableStateOf(notificationsDisabled()) }
+            val notifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+                notificationsOff = notificationsDisabled()
+            }
+            LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { notificationsOff = notificationsDisabled() }
+            val exportPreferences = getSharedPreferences("exports", MODE_PRIVATE)
+            fun requestNotifications() {
+                exportPreferences.edit().putBoolean("askedForNotifications", true).apply()
+                notifications.launch(notificationPermission)
+            }
+            val jobs by BackgroundExports.jobs.collectAsStateWithLifecycle()
+            LaunchedEffect(jobs.isNotEmpty()) {
+                if (Build.VERSION.SDK_INT < 33 || jobs.isEmpty() || !notificationsOff) return@LaunchedEffect
+                if (checkSelfPermission(notificationPermission) != PackageManager.PERMISSION_GRANTED &&
+                    !exportPreferences.getBoolean("askedForNotifications", false)) {
+                    requestNotifications()
+                }
+            }
             var exportAfterFolder by rememberSaveable { mutableStateOf(false) }
             val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
                 if (uri != null) model.importVideo(uri)
@@ -45,13 +83,16 @@ class MainActivity : ComponentActivity() {
                 if (uri != null) metadata.chooseArtwork(uri)
             }
             val audioDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                model.saveEditedAudio(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
+                val uri = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
+                model.saveEditedAudio(uri, uri?.let(::pickedFolder))
             }
             val videoDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                model.saveEditedVideo(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
+                val uri = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
+                model.saveEditedVideo(uri, uri?.let(::pickedFolder))
             }
             val appendDestination = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-                append.save(if (result.resultCode == Activity.RESULT_OK) result.data?.data else null)
+                val uri = result.data?.data.takeIf { result.resultCode == Activity.RESULT_OK }
+                append.save(uri, uri?.let(::pickedFolder))
             }
             val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
                 if (uri != null) model.setFolder(uri, exportAfterFolder)
@@ -69,6 +110,20 @@ class MainActivity : ComponentActivity() {
                     model = model,
                     metadata = metadata,
                     append = append,
+                    showExports = showExports,
+                    notificationsOff = notificationsOff,
+                    enableNotifications = {
+                        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(notificationPermission) != PackageManager.PERMISSION_GRANTED &&
+                            (!exportPreferences.getBoolean("askedForNotifications", false) ||
+                                shouldShowRequestPermissionRationale(notificationPermission))) {
+                            requestNotifications()
+                        } else {
+                            val settings = if (Build.VERSION.SDK_INT >= 26) Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                                else Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null))
+                            launchOutput(settings, "Android couldn’t open notification settings.")
+                        }
+                    },
                     chooseVideo = { videoPicker.launch(arrayOf("video/*")) },
                     chooseAudio = { audioPicker.launch(arrayOf("audio/*", "application/ogg")) },
                     chooseAppendFiles = { kind -> appendPicker.launch(kind.mimeTypes.toTypedArray()) },
@@ -106,11 +161,17 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun receiveMedia(intent: Intent) {
+        if (intent.action == SHOW_EXPORTS) showExports = SystemClock.elapsedRealtime()
         if (intent.action != Intent.ACTION_VIEW) return
         val uri = intent.data ?: return
         if (uri.scheme == ContentResolver.SCHEME_CONTENT || uri.scheme == ContentResolver.SCHEME_FILE) {
             model.requestExternalMedia(uri)
         }
+    }
+
+    private fun pickedFolder(uri: Uri): String? {
+        if (uri.authority != "com.android.externalstorage.documents" || !DocumentsContract.isDocumentUri(this, uri)) return null
+        return DocumentsContract.getDocumentId(uri).substringAfter(':').substringBeforeLast('/', "").nonBlank()
     }
 
     private fun launchDestination(target: TagDestination, onError: () -> Unit, launch: (Intent) -> Unit) {

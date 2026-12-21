@@ -15,6 +15,7 @@ internal const val RETIRED_EXPORT_FOLDERS = "retiredExportFolders"
 internal const val PENDING_RECENT_GRANTS = "pendingRecentGrants"
 internal const val EXPORT_FOLDER_URI = "folderUri"
 private const val RECENT_LIMIT = 32
+internal const val EXPORT_HISTORY_REFERENCES = "exportHistoryReferences"
 private const val READ_GRANT = Intent.FLAG_GRANT_READ_URI_PERMISSION
 private const val WRITE_GRANT = Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
@@ -33,7 +34,7 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         val pending = pendingGrants()
         for (key in pending.keys().asSequence().toList()) {
             val uri = Uri.parse(key)
-            if (uri in openFiles) continue
+            if (uri in openFiles || uri in historyReferences()) continue
             val flags = pending.remove(key) as? Int ?: continue
             if (entries.none { it.uri == uri }) dropAccess(uri, flags)
         }
@@ -103,17 +104,42 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         openFiles[uri] = (openFiles[uri] ?: 0) + 1
     }
 
+    fun retainForExport(uri: Uri, writable: Boolean) {
+        retain(uri)
+        val flags = keepAccess(uri, READ_GRANT or if (writable) WRITE_GRANT else 0)
+        if (flags != 0) deferGrant(uri, flags)
+    }
+
     fun release(uri: Uri) {
         val remaining = (openFiles[uri] ?: return) - 1
         if (remaining > 0) {
             openFiles[uri] = remaining
         } else {
             openFiles.remove(uri)
-            val flags = reclaimGrant(uri)
-            if (flags != 0) dropAccess(uri, flags)
+            if (uri !in historyReferences()) {
+                val flags = reclaimGrant(uri)
+                if (flags != 0) dropAccess(uri, flags)
+            }
             releaseUnusedFolders(load())
         }
     }
+
+    fun setHistoryReferences(references: Set<Uri>) {
+        val previous = historyReferences()
+        if (references == previous) return
+        preferences.edit().putStringSet(EXPORT_HISTORY_REFERENCES, references.map { it.toString() }.toSet()).apply()
+        val entries = load()
+        for (uri in previous - references) {
+            if (uri !in openFiles && entries.none { it.uri == uri }) {
+                val flags = reclaimGrant(uri)
+                if (flags != 0) dropAccess(uri, flags)
+            }
+        }
+        releaseUnusedFolders(entries)
+    }
+
+    private fun historyReferences(): Set<Uri> = preferences.getStringSet(EXPORT_HISTORY_REFERENCES, emptySet())
+        .orEmpty().map(Uri::parse).toSet()
 
     fun retireExportFolder(uri: Uri) {
         val retired = preferences.getStringSet(RETIRED_EXPORT_FOLDERS, emptySet()).orEmpty()
@@ -139,10 +165,10 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
         0
     }
 
-    private fun keepAccess(uri: Uri): Int {
+    private fun keepAccess(uri: Uri, requested: Int = READ_GRANT or WRITE_GRANT): Int {
         if (uri.scheme != ContentResolver.SCHEME_CONTENT) return 0
         val existing = persistedGrants(uri)
-        val missing = (READ_GRANT or WRITE_GRANT) and existing.inv()
+        val missing = requested and existing.inv()
         if (missing == 0) return 0
         return try {
             resolver.takePersistableUriPermission(uri, missing)
@@ -162,18 +188,22 @@ internal class RecentFiles(private val resolver: ContentResolver, private val pr
 
     private fun releaseGrant(entry: RecentFile) {
         if (entry.ownedGrants == 0) return
-        if (entry.uri in openFiles) {
-            val pending = pendingGrants()
-            val uri = entry.uri.toString()
-            pending.put(uri, pending.optInt(uri) or entry.ownedGrants)
-            savePendingGrants(pending)
+        if (entry.uri in openFiles || entry.uri in historyReferences()) {
+            deferGrant(entry.uri, entry.ownedGrants)
         } else dropAccess(entry.uri, entry.ownedGrants)
+    }
+
+    private fun deferGrant(uri: Uri, flags: Int) {
+        val pending = pendingGrants()
+        val key = uri.toString()
+        pending.put(key, pending.optInt(key) or flags)
+        savePendingGrants(pending)
     }
 
     private fun releaseUnusedFolders(entries: List<RecentFile>) {
         val retired = preferences.getStringSet(RETIRED_EXPORT_FOLDERS, emptySet()).orEmpty()
         if (retired.isEmpty()) return
-        val inUse = (entries.map { it.uri } + openFiles.keys).mapNotNull { uri ->
+        val inUse = (entries.map { it.uri } + openFiles.keys + historyReferences()).mapNotNull { uri ->
             if (DocumentsContract.isTreeUri(uri)) {
                 uri.authority?.let { DocumentsContract.buildTreeDocumentUri(it, DocumentsContract.getTreeDocumentId(uri)).toString() }
             } else null

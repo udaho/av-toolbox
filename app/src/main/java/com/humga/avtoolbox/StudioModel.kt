@@ -7,14 +7,12 @@ import android.content.SharedPreferences
 import android.net.Uri
 import android.os.Build
 import android.util.Log
-import android.widget.Toast
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -22,27 +20,8 @@ import java.util.concurrent.CancellationException
 
 private const val DISPLAY_UTC = "showDatesInUtc"
 private const val EXTERNAL_MEDIA_URI = "externalMediaUri"
-private const val OUTPUT_IN_PROGRESS = "outputInProgress"
 private const val FOLDER_NAME = "folderName"
 private const val FILENAME_TEMPLATE = "filenameTemplate"
-
-internal data class ExportProgress(
-    val completed: Int,
-    val total: Int,
-    val trackNumber: Int?,
-    val fraction: Float? = null,
-    val cancelling: Boolean = false,
-    val checkingCopy: Boolean = false,
-)
-
-internal data class CopyAdjustment(val label: String, val addedUs: Long, val lostUs: Long, val canCopy: Boolean)
-
-internal data class ExportResult(
-    val outputs: List<AudioOutput>,
-    val failed: List<Int>,
-    val cancelled: Boolean,
-    val folder: String,
-)
 
 internal data class StudioState(
     val source: SourceVideo? = null,
@@ -59,9 +38,9 @@ internal data class StudioState(
     val defaultVideoEncoding: VideoEditEncoding = VideoEditEncoding(),
     val filenameTemplate: String = DEFAULT_TEMPLATE,
     val folder: ExportFolder? = null,
-    val progress: ExportProgress? = null,
-    val result: ExportResult? = null,
-    val editedVideo: AudioOutput? = null,
+    val preparingExport: Boolean = false,
+    val preparedExport: PreparedExport? = null,
+    val lastExportId: String? = null,
     val choosingAudioDestination: Boolean = false,
     val choosingVideoDestination: Boolean = false,
     val renaming: Boolean = false,
@@ -72,10 +51,9 @@ internal data class StudioState(
     val utc: Boolean = false,
     val preferAudioCopy: Boolean = true,
     val preferVideoCopy: Boolean = true,
-    val copyAdjustments: List<CopyAdjustment>? = null,
 ) {
     val busy: Boolean
-        get() = reading || progress != null || choosingAudioDestination || choosingVideoDestination || renaming
+        get() = reading || preparingExport || preparedExport != null || choosingAudioDestination || choosingVideoDestination || renaming
 
     val hasVideoEdits: Boolean
         get() = source?.hasVideo == true && edit?.changed == true
@@ -90,16 +68,15 @@ internal data class StudioState(
 
 internal class StudioModel(app: Application, private val savedState: SavedStateHandle) : AndroidViewModel(app) {
     private val files = AudioFiles(app)
-    private val videoEdits = VideoEdits(app)
     private val mediaAccess = MediaAccess(app)
     private val originalMedia = OriginalMedia(app)
-    private val streamCopy = TimelineStreamCopy(app)
     private val preferences = app.getSharedPreferences("studio", Context.MODE_PRIVATE)
     private val resolver = app.contentResolver
     private val recentFiles = RecentFiles(resolver, preferences)
     private val folderFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-    private var export: ExportCancellation? = null
-    private var copyDecision: CompletableDeferred<Boolean?>? = null
+    private var preparation: ExportCancellation? = null
+    private var pendingExport: PreparedExport? = null
+    private var reviewedFolder: Uri? = null
     private var openedUri: Uri? = null
     val videoEncoders by lazy(::deviceVideoEncoders)
 
@@ -113,7 +90,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         private set
 
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
-        if (key == RETIRED_EXPORT_FOLDERS || key == PENDING_RECENT_GRANTS) return@OnSharedPreferenceChangeListener
+        if (key == RETIRED_EXPORT_FOLDERS || key == PENDING_RECENT_GRANTS || key == EXPORT_HISTORY_REFERENCES) return@OnSharedPreferenceChangeListener
         state = when (key) {
             DISPLAY_UTC -> state.copy(utc = prefs.getBoolean(DISPLAY_UTC, false))
             EXPORT_FOLDER_URI, FOLDER_NAME -> state.copy(folder = savedFolder())
@@ -126,7 +103,6 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
 
     init {
         preferences.registerOnSharedPreferenceChangeListener(settingsListener)
-        savedState.remove<Uri>(OUTPUT_IN_PROGRESS)?.let(::discardInterruptedSave)
     }
 
     private fun StudioState.withEncodingDefaults(): StudioState {
@@ -226,8 +202,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                     extractionFormat = state.defaultFormat,
                     audioEncoding = state.defaultAudioEncoding,
                     videoEncoding = state.defaultVideoEncoding,
-                    result = null,
-                    editedVideo = null,
+                    lastExportId = null,
                     preferAudioCopy = true,
                     preferVideoCopy = true,
                     edit = source.durationMillis?.let(::TimelineEdit),
@@ -254,7 +229,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         if (externalMedia == null) savedState.remove<Uri>(EXTERNAL_MEDIA_URI)
         openedUri?.let(recentFiles::release)
         openedUri = null
-        state = state.copy(source = null, selected = emptySet(), edit = null, result = null, editedVideo = null, error = null)
+        state = state.copy(source = null, selected = emptySet(), edit = null, lastExportId = null, error = null)
     }
 
     fun clearRenameError() {
@@ -264,6 +239,10 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
     fun renameFile(name: String, onRename: (Uri, SourceVideo) -> Unit) {
         val source = state.source ?: return
         if (state.busy || !validMediaName(name) || name == source.name) return
+        if (!BackgroundExports.beginSourceWrite(source.uri)) {
+            state = state.copy(renameError = "This file is busy. Try again after the export or edit finishes.")
+            return
+        }
         val preserveModified = state.preserveModified
         state = state.copy(renaming = true, renameError = null)
         viewModelScope.launch {
@@ -280,6 +259,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                 recentFiles.record(renamed.uri, renamed.name, renamed.hasVideo, replaces = source.uri)
                 if (source.uri != renamed.uri) recentFiles.release(source.uri)
                 if (savedState.get<Uri>(EXTERNAL_MEDIA_URI) == source.uri) savedState[EXTERNAL_MEDIA_URI] = renamed.uri
+                BackgroundExports.renamed(source.uri, renamed)
                 state = state.copy(source = renamed)
                 onRename(source.uri, renamed)
             } catch (ex: CancellationException) {
@@ -294,13 +274,14 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
                 }
                 state = state.copy(renameError = message)
             } finally {
+                BackgroundExports.endSourceWrite(source.uri)
                 state = state.copy(renaming = false)
             }
         }
     }
 
     fun updateEdit(edit: TimelineEdit) {
-        if (!state.busy) state = state.copy(edit = edit, result = null, editedVideo = null)
+        if (!state.busy) state = state.copy(edit = edit, lastExportId = null)
     }
 
     fun previewDuration(duration: Long) {
@@ -429,7 +410,7 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
             preferences.edit().putString(EXPORT_FOLDER_URI, folder.uri.toString()).putString(FOLDER_NAME, folder.name).apply()
             state = state.copy(error = null)
             if (previous != null && previous != uri) recentFiles.retireExportFolder(previous)
-            if (exportAfter) startExport()
+            if (exportAfter) prepareExport(StudioExport.EXTRACT)
         }
     }
 
@@ -437,208 +418,122 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         state = state.copy(error = null)
     }
 
-    fun audioDestination(): TagDestination? {
-        val source = state.source?.takeUnless { it.hasVideo } ?: return null
-        if (state.busy || state.selected.isEmpty() || state.edit?.kept?.isEmpty() == true) return null
-        state = state.copy(choosingAudioDestination = true, error = null)
-        return TagDestination(audioSaveName(source, state.format), state.format.mimeType)
-    }
 
-    fun saveEditedAudio(destination: Uri?) {
-        if (!state.choosingAudioDestination) {
-            if (destination != null) discardInterruptedSave(destination)
-            return
-        }
-        state = state.copy(choosingAudioDestination = false)
-        if (destination != null) startExport(destination)
-    }
-
-    fun videoDestination(): TagDestination? {
-        val source = state.source ?: return null
-        if (state.busy || !state.hasVideoEdits || state.edit?.kept.isNullOrEmpty()) return null
-        state = state.copy(choosingVideoDestination = true, error = null)
-        return editedVideoDestination(source, state.videoEncoding.format)
-    }
-
-    fun saveEditedVideo(destination: Uri?) {
+    fun prepareExport(operation: StudioExport) {
         val settings = state
-        if (!settings.choosingVideoDestination) {
-            if (destination != null) discardInterruptedSave(destination)
+        val source = settings.source ?: return
+        if (settings.busy || settings.edit?.kept?.isEmpty() == true) return
+        if (operation == StudioExport.VIDEO && !settings.hasVideoEdits) return
+        if (operation != StudioExport.VIDEO && settings.selected.isEmpty()) return
+        val token = ExportCancellation()
+        preparation = token
+        if (operation == StudioExport.EXTRACT) {
+            reviewedFolder = settings.folder?.uri
+            reviewedFolder?.let(recentFiles::retain)
+        }
+        state = state.copy(preparingExport = true, error = null)
+        viewModelScope.launch {
+            recentFiles.retain(source.uri)
+            try {
+                val plan = withContext(Dispatchers.IO) {
+                    prepareStudioExport(getApplication(), operation, settings, source, token)
+                }
+                token.check()
+                state = state.copy(preparedExport = plan)
+            } catch (ex: CancellationException) {
+                if (!token.requested) throw ex
+            } catch (ex: Exception) {
+                Log.e(LOG_TAG, "Preparing an export from ${source.name}", ex)
+                state = state.copy(error = "The export summary couldn’t be prepared.")
+            } catch (ex: LinkageError) {
+                Log.e(LOG_TAG, "Loading the media engine for ${source.name}", ex)
+                state = state.copy(error = "The media engine couldn’t start on this device.")
+            } finally {
+                recentFiles.release(source.uri)
+                preparation = null
+                if (state.preparedExport == null) releaseReviewedFolder()
+                state = state.copy(preparingExport = false)
+            }
+        }
+    }
+
+    fun dismissExport() {
+        preparation?.cancel()
+        state = state.copy(preparedExport = null)
+        if (!state.preparingExport) releaseReviewedFolder()
+    }
+
+    private fun releaseReviewedFolder() {
+        reviewedFolder?.let(recentFiles::release)
+        reviewedFolder = null
+    }
+
+    fun confirmExport(useCopy: Boolean): TagDestination? {
+        val plan = state.preparedExport?.copy(useCopy = useCopy) ?: return null
+        state = state.copy(preparedExport = null)
+        if (plan.operation == StudioExport.EXTRACT) {
+            try {
+                queueExport(plan, null, null)
+            } finally {
+                releaseReviewedFolder()
+            }
+            return null
+        }
+        pendingExport = plan
+        state = state.copy(choosingAudioDestination = plan.operation == StudioExport.AUDIO,
+            choosingVideoDestination = plan.operation == StudioExport.VIDEO)
+        return if (plan.operation == StudioExport.AUDIO) TagDestination(plan.plan.outputs.single().name, plan.settings.format.mimeType)
+            else editedVideoDestination(plan.source, plan.settings.videoEncoding.format)
+    }
+
+    fun saveEditedAudio(uri: Uri?, folder: String? = null) = acceptDestination(StudioExport.AUDIO, uri, folder)
+
+    fun saveEditedVideo(uri: Uri?, folder: String? = null) = acceptDestination(StudioExport.VIDEO, uri, folder)
+
+    private fun acceptDestination(operation: StudioExport, uri: Uri?, folder: String?) {
+        val plan = pendingExport
+        if (plan?.operation != operation) {
+            if (uri != null) viewModelScope.launch(Dispatchers.IO) { mediaAccess.removeEmptyDocument(uri) }
             return
         }
-        state = settings.copy(choosingVideoDestination = false)
-        val source = settings.source ?: return
-        val edit = settings.edit?.takeIf { it.changed && it.kept.isNotEmpty() } ?: return
-        if (destination == null || !source.hasVideo) return
+        pendingExport = null
+        state = state.copy(choosingAudioDestination = false, choosingVideoDestination = false)
+        if (uri != null) queueExport(plan, uri, folder)
+    }
 
-        savedState[OUTPUT_IN_PROGRESS] = destination
-        val cancellation = ExportCancellation()
-        export = cancellation
-        val copyReference = if (settings.preferVideoCopy) source.videoCopyStreams(settings.videoEncoding.format)?.firstOrNull() else null
-        state = state.copy(progress = ExportProgress(0, 1, trackNumber = null, checkingCopy = copyReference != null),
-            editedVideo = null, error = null)
-        viewModelScope.launch {
-            try {
-                val candidate = copyReference?.index?.let { index ->
-                    withContext(Dispatchers.IO) { streamCopy.plan(source, index.toInt(), edit, cancellation) }
-                }
-                val copyPlan = candidate?.takeIf { confirmCopies(listOf(it.adjustment("Video")), cancellation) && it.kept.isNotEmpty() }
-                state = state.copy(progress = ExportProgress(0, 1, trackNumber = null))
+    private fun queueExport(prepared: PreparedExport, destination: Uri?, location: String?) {
+        val app = getApplication<Application>()
+        val settings = prepared.settings
+        val source = prepared.source
+        val plan = prepared.plan
+        val inputs = listOfNotNull(source.uri, settings.folder?.uri.takeIf { destination == null })
+        val destinationName = location ?: if (destination == null) plan.destination else "Selected location"
+        val id = if (prepared.operation == StudioExport.VIDEO && destination != null) {
+            BackgroundExports.enqueue(plan.title, source.name, destinationName, plan.outputs.map { it.name }, inputs, destination) {
+                start(0)
+                val copy = plan.outputs.single().copy.takeIf { prepared.useCopy } as? TimelineCopyPlan.Cut
                 val output = withContext(Dispatchers.IO) {
-                    videoEdits.saveAs(source, edit, destination, settings.videoEncoding, copyPlan, settings.preserveModified, cancellation) { fraction ->
-                        updateProgress(cancellation, null, fraction)
-                    }
+                    VideoEdits(app).saveAs(source, checkNotNull(settings.edit), destination, settings.videoEncoding, copy,
+                        settings.preserveModified, token, onProgress = { progress(0, it) }, journal = journal(0))
                 }
-                recentFiles.record(output)
-                state = state.copy(editedVideo = output)
-            } catch (ex: CancellationException) {
-                if (!cancellation.requested) throw ex
-                withContext(Dispatchers.IO) { mediaAccess.removeEmptyDocument(destination) }
-                state = state.copy(error = "Video save cancelled.")
-            } catch (ex: Exception) {
-                Log.e(LOG_TAG, "Saving edited video ${source.name} to $destination", ex)
-                withContext(Dispatchers.IO) { mediaAccess.removeEmptyDocument(destination) }
-                state = state.copy(error = "The edited video couldn’t be saved.")
-            } finally {
-                savedState.remove<Uri>(OUTPUT_IN_PROGRESS)
-                export = null
-                state = state.copy(progress = null)
+                saved(0, output)
+            }
+        } else {
+            val batch = AudioBatch(source.uri, source.modified, prepared.tracks.mapIndexed { index, track ->
+                BatchTrack(track.index, track.number, settings.outputFormat(track), plan.outputs[index].copy.takeIf { prepared.useCopy })
+            }, settings.audioEncoding, settings.filenameTemplate, settings.folder.takeIf { destination == null },
+                settings.edit?.takeIf { it.changed }, settings.preserveModified)
+            BackgroundExports.enqueue(plan.title, source.name, destinationName, plan.outputs.map { it.name }, inputs, destination,
+                retry = batch.takeIf { destination == null }) {
+                batch.export(app, this, batch.tracks.indices.toList(), destination, loaded = source)
             }
         }
-    }
-
-    private fun discardInterruptedSave(destination: Uri) {
-        Toast.makeText(getApplication<Application>(), "Android interrupted the save. Open the file and try again.",
-            Toast.LENGTH_LONG).show()
-        viewModelScope.launch(Dispatchers.IO) { mediaAccess.removeEmptyDocument(destination) }
-    }
-
-    fun startExport(destination: Uri? = null) {
-        val settings = state
-        val source = settings.source ?: return
-        val tracks = source.tracks.filter { it.index in settings.selected }
-        if (settings.busy || tracks.isEmpty() || settings.edit?.kept?.isEmpty() == true) return
-        if (source.hasVideo == (destination != null)) return
-
-        if (destination != null) savedState[OUTPUT_IN_PROGRESS] = destination
-        val cancellation = ExportCancellation()
-        export = cancellation
-        val compatible = if (settings.preferAudioCopy) tracks.filter { audioCodecFitsCopy(it.codec, settings.outputFormat(it)) } else emptyList()
-        val timeline = settings.edit?.takeIf { it.changed }
-        state = state.copy(
-            progress = ExportProgress(0, tracks.size, tracks.first().number, checkingCopy = timeline != null && compatible.isNotEmpty()),
-            result = null,
-            error = null,
-        )
-        viewModelScope.launch {
-            val outputs = mutableListOf<AudioOutput>()
-            val failed = mutableListOf<Int>()
-            val folderUri = if (destination == null) settings.folder?.uri else null
-            folderUri?.let(recentFiles::retain)
-            try {
-                val candidates = withContext(Dispatchers.IO) {
-                    compatible.mapNotNull { track ->
-                        val plan = if (timeline == null) TimelineCopyPlan.WholeFile
-                        else streamCopy.plan(source, track.index, timeline, cancellation)
-                        plan?.let { track.index to it }
-                    }.toMap()
-                }
-                val timing = tracks.mapNotNull { track ->
-                    (candidates[track.index] as? TimelineCopyPlan.Cut)?.adjustment(track.label)
-                }
-                val copyPlans = if (confirmCopies(timing, cancellation)) {
-                    candidates.filterValues { it !is TimelineCopyPlan.Cut || it.kept.isNotEmpty() }
-                } else emptyMap()
-                for ((offset, track) in tracks.withIndex()) {
-                    cancellation.check()
-                    state = state.copy(progress = ExportProgress(offset, tracks.size, track.number))
-                    try {
-                        val edit = settings.edit
-                        val duration = if (edit?.changed == true) edit.kept.sumOf { it.length }
-                            else track.durationMillis ?: source.durationMillis
-                        val output = withContext(Dispatchers.IO) {
-                            val progress: (Double) -> Unit = { time ->
-                                if (duration != null && time > 0) {
-                                    val fraction = (time / duration).toFloat().coerceIn(0f, 0.99f)
-                                    updateProgress(cancellation, track.number, fraction)
-                                }
-                            }
-                            if (destination == null) {
-                                files.exportTrack(source, track, settings.outputFormat(track), settings.audioEncoding,
-                                    settings.filenameTemplate, settings.folder, edit, copyPlans[track.index], settings.preserveModified,
-                                    cancellation, progress)
-                            } else {
-                                files.saveAudioAs(source, track, settings.format, settings.audioEncoding, edit, copyPlans[track.index], destination,
-                                    settings.preserveModified, cancellation, progress)
-                            }
-                        }
-                        outputs += output
-                        recentFiles.record(output)
-                    } catch (ex: CancellationException) {
-                        throw ex
-                    } catch (ex: Exception) {
-                        Log.e(LOG_TAG, "Exporting track ${track.number} from ${source.name}", ex)
-                        failed += track.number
-                    }
-                }
-            } catch (ex: CancellationException) {
-                if (!cancellation.requested) throw ex
-                if (destination != null) withContext(Dispatchers.IO) { mediaAccess.removeEmptyDocument(destination) }
-            } catch (ex: Exception) {
-                Log.e(LOG_TAG, "Preparing audio export from ${source.name}", ex)
-                if (destination != null) withContext(Dispatchers.IO) { mediaAccess.removeEmptyDocument(destination) }
-                failed += tracks.filterNot { it.number in failed }.map { it.number }
-            } finally {
-                folderUri?.let(recentFiles::release)
-                if (destination != null) savedState.remove<Uri>(OUTPUT_IN_PROGRESS)
-                export = null
-                state = state.copy(
-                    progress = null,
-                    result = ExportResult(outputs, failed, cancellation.requested,
-                        if (destination == null) settings.folderName else "Selected location"),
-                )
-            }
-        }
-    }
-
-    private suspend fun confirmCopies(adjustments: List<CopyAdjustment>, cancellation: ExportCancellation): Boolean {
-        cancellation.check()
-        if (adjustments.none { it.addedUs > 0 || it.lostUs > 0 }) return true
-        val decision = CompletableDeferred<Boolean?>()
-        copyDecision = decision
-        state = state.copy(copyAdjustments = adjustments)
-        try {
-            val result = decision.await()
-            cancellation.check()
-            return result == true
-        } finally {
-            copyDecision = null
-            state = state.copy(copyAdjustments = null)
-        }
-    }
-
-    fun chooseCopy(keepCopy: Boolean) {
-        copyDecision?.complete(keepCopy)
-    }
-
-    private fun updateProgress(cancellation: ExportCancellation, trackNumber: Int?, fraction: Float) {
-        viewModelScope.launch {
-            val current = state.progress ?: return@launch
-            if (export === cancellation && current.trackNumber == trackNumber && !current.cancelling) {
-                state = state.copy(progress = current.copy(fraction = maxOf(current.fraction ?: 0f, fraction)))
-            }
-        }
-    }
-
-    fun cancelExport() {
-        val current = state.progress ?: return
-        state = state.copy(progress = current.copy(cancelling = true))
-        export?.cancel()
-        copyDecision?.complete(null)
+        state = state.copy(lastExportId = id)
     }
 
     override fun onCleared() {
-        export?.cancel()
+        preparation?.cancel()
+        releaseReviewedFolder()
         openedUri?.let(recentFiles::release)
         openedUri = null
         recentRemoval?.let { recentFiles.release(it.file.uri) }
@@ -646,8 +541,6 @@ internal class StudioModel(app: Application, private val savedState: SavedStateH
         super.onCleared()
     }
 }
-
-private fun TimelineCopyPlan.Cut.adjustment(label: String) = CopyAdjustment(label, addedUs, lostUs, kept.isNotEmpty())
 
 private inline fun <reified T : Enum<T>> SharedPreferences.selection(key: String): T? {
     val saved = getString(key, null)

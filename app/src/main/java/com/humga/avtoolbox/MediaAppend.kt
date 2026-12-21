@@ -32,18 +32,14 @@ internal data class AppendState(
     val kind: AppendKind = AppendKind.VIDEO,
     val items: List<SourceVideo> = emptyList(),
     val loading: Boolean = false,
-    val running: Boolean = false,
-    val cancelling: Boolean = false,
     val waiting: Boolean = false,
     val format: AudioFormat = AudioFormat.MP3,
     val videoFormat: AppendVideoFormat = AppendVideoFormat.MP4,
     val encoding: AppendEncoding = AppendEncoding(),
-    val method: AppendMethod? = null,
-    val progress: Float? = null,
-    val output: AudioOutput? = null,
+    val lastExportId: String? = null,
     val error: String? = null,
 ) {
-    val busy: Boolean get() = loading || running || waiting
+    val busy: Boolean get() = loading || waiting
     val target: TagDestination
         get() = if (kind == AppendKind.VIDEO) TagDestination("Joined video.${videoFormat.extension}", videoFormat.mime)
             else TagDestination("Joined audio.${format.extension}", format.mimeType)
@@ -53,22 +49,17 @@ internal data class AppendState(
 
 internal class AppendModel(app: Application) : AndroidViewModel(app) {
     private val files = AudioFiles(app)
-    private val access = MediaAccess(app)
-    private val resolver = app.contentResolver
-    private val preferences = app.getSharedPreferences("studio", Context.MODE_PRIVATE)
-    private val recentFiles = RecentFiles(resolver, preferences)
-    private val cache = app.cacheDir
-    private var operation: ExportCancellation? = null
+    private var allowCopy = true
     val videoEncoders by lazy { deviceVideoEncoders() }
     var state by mutableStateOf(AppendState())
         private set
 
     fun selectKind(kind: AppendKind) {
-        if (!state.busy && state.items.isEmpty()) state = state.copy(kind = kind, output = null, error = null)
+        if (!state.busy && state.items.isEmpty()) state = state.copy(kind = kind, lastExportId = null, error = null)
     }
 
     fun selectFormat(format: AudioFormat) {
-        if (!state.busy) state = state.copy(format = format, output = null)
+        if (!state.busy) state = state.copy(format = format, lastExportId = null)
     }
 
     fun selectVideoFormat(format: AppendVideoFormat) {
@@ -76,11 +67,11 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         val encoding = state.encoding
         val video = encoding.videoCodec.takeIf { it.available(format, videoEncoders) } ?: AppendVideoCodec.MPEG4
         val audio = encoding.videoAudio.takeIf { it.available(format) } ?: AppendVideoAudio.AAC
-        state = state.copy(videoFormat = format, encoding = encoding.copy(videoCodec = video, videoAudio = audio), output = null)
+        state = state.copy(videoFormat = format, encoding = encoding.copy(videoCodec = video, videoAudio = audio), lastExportId = null)
     }
 
     fun setEncoding(encoding: AppendEncoding) {
-        if (!state.busy) state = state.copy(encoding = encoding, output = null)
+        if (!state.busy) state = state.copy(encoding = encoding, lastExportId = null)
     }
 
     fun add(uris: List<Uri>) {
@@ -101,7 +92,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
-                state = state.copy(items = state.items + loaded, output = null,
+                state = state.copy(items = state.items + loaded, lastExportId = null,
                     error = if (loaded.size == uris.size) null else "Some selected files couldn’t be opened as ${kind.label.lowercase()}.")
             } catch (ex: LinkageError) {
                 Log.e(LOG_TAG, "Loading the media engine for append", ex)
@@ -117,46 +108,56 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         val target = index + step
         if (state.busy || index !in items.indices || target !in items.indices) return
         items.add(target, items.removeAt(index))
-        state = state.copy(items = items, output = null)
+        state = state.copy(items = items, lastExportId = null)
     }
 
     fun remove(index: Int) {
-        if (!state.busy) state = state.copy(items = state.items.filterIndexed { i, _ -> i != index }, output = null)
+        if (!state.busy) state = state.copy(items = state.items.filterIndexed { i, _ -> i != index }, lastExportId = null)
     }
 
-    fun destination(): TagDestination? {
+    fun destination(useCopy: Boolean): TagDestination? {
         if (state.busy || state.items.size < 2) return null
+        allowCopy = useCopy
         state = state.copy(waiting = true)
         return state.target
     }
 
-    fun save(uri: Uri?) {
+
+    fun save(uri: Uri?, folder: String? = null) {
         val snapshot = state
-        if (!snapshot.waiting) return
+        if (!snapshot.waiting) {
+            if (uri != null) viewModelScope.launch(Dispatchers.IO) { MediaAccess(getApplication<Application>()).removeEmptyDocument(uri) }
+            return
+        }
         state = state.copy(waiting = false)
         if (uri == null) return
-        val token = ExportCancellation()
-        operation = token
-        state = state.copy(running = true, cancelling = false, progress = null, method = null, output = null, error = null)
-        viewModelScope.launch {
-            try {
-                val output = withContext(Dispatchers.IO) { append(snapshot, uri, token) }
-                recentFiles.record(output)
-                state = state.copy(output = output)
-            } catch (ex: CancellationException) {
-                if (!token.requested) throw ex
-                state = state.copy(error = "Append cancelled.")
-            } catch (ex: Exception) {
-                Log.e(LOG_TAG, "Appending ${snapshot.items.size} files to $uri", ex)
-                state = state.copy(error = ex.message.takeIf { ex is MetadataError } ?: "The files couldn’t be appended.")
-            } finally {
-                operation = null
-                state = state.copy(running = false, cancelling = false, progress = null)
+        val app = getApplication<Application>()
+        val useCopy = allowCopy
+        val preserve = app.getSharedPreferences("studio", Context.MODE_PRIVATE).getBoolean(PRESERVE_MODIFIED, true)
+        val id = BackgroundExports.enqueue("Append ${snapshot.kind.label.lowercase()}",
+            "${snapshot.items.first().name} and ${snapshot.items.size - 1} more", folder ?: "Selected location",
+            listOf(snapshot.target.name), snapshot.items.map { it.uri }, uri) {
+            start(0)
+            val output = withContext(Dispatchers.IO) {
+                AppendProcessor(app).append(snapshot, uri, token, useCopy, preserve,
+                    update = { progress(0, it) }, journal = journal(0))
             }
+            saved(0, output)
         }
+        state = state.copy(lastExportId = id)
     }
 
-    private suspend fun append(settings: AppendState, uri: Uri, token: ExportCancellation): AudioOutput {
+    fun clearError() { state = state.copy(error = null) }
+}
+
+private class AppendProcessor(context: Context) {
+    private val files = AudioFiles(context)
+    private val access = MediaAccess(context)
+    private val resolver = context.contentResolver
+    private val cache = context.cacheDir
+
+    suspend fun append(settings: AppendState, uri: Uri, token: ExportCancellation, allowCopy: Boolean,
+        preserve: Boolean, update: (Float) -> Unit, journal: OutputJournal): AudioOutput {
         if (settings.items.any { it.uri == uri }) throw MetadataError("Choose a new output file.")
         val target = settings.target
         val inputs = mutableListOf<AppendInput>()
@@ -175,16 +176,14 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
             val total = durations.sum().takeIf { durations.size == sources.size && it > 0 }
             val staged = File.createTempFile("joining-", ".${target.name.substringAfterLast('.')}", cache)
             temp = staged
-            val copyStreams = appendCopyStreams(current)
-            val copied = copyStreams != null && tryCopy(current, inputs, copyStreams, staged, token, total)
+            val copyStreams = if (allowCopy) appendCopyStreams(current) else null
+            val copied = copyStreams != null && tryCopy(current, inputs, copyStreams, staged, token, total, update)
             if (!copied) {
-                encode(current, inputs, staged, token, total)
+                encode(current, inputs, staged, token, total, update)
             }
-            val date = sources.first().modified.takeIf { preferences.getBoolean(PRESERVE_MODIFIED, true) }
-            return access.publishDocument(staged, uri, target.name, target.mimeType, date, token)
-        } catch (ex: Exception) {
-            access.deleteIncomplete(uri, ex)
-            throw ex
+            val date = sources.first().modified.takeIf { preserve }
+            return access.publish(staged,
+                PendingOutput(uri, target.name, target.mimeType, staged.length(), date, copied), token, journal)
         } finally {
             for (input in inputs) {
                 try {
@@ -204,6 +203,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         staged: File,
         token: ExportCancellation,
         total: Long?,
+        update: (Float) -> Unit,
     ): Boolean {
         var manifest: File? = null
         try {
@@ -215,7 +215,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
                 "-f", "concat", "-safe", "0", "-auto_convert", "0", "-protocol_whitelist", "file,fd",
                 "-i", manifest.absolutePath,
             ) + streams.flatMap { listOf("-map", "0:${it.index}") } + listOf("-c", "copy")
-            process(settings, AppendMethod.COPY, args, staged, token, total)
+            process(settings, AppendMethod.COPY, args, staged, token, total, update)
             val output = probeMedia(staged.absolutePath, settings.target.name)
             if (!appendCopyMatches(streams, output.streams.orEmpty())) {
                 throw IOException("Stream copy changed the selected streams")
@@ -274,6 +274,7 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         staged: File,
         token: ExportCancellation,
         total: Long?,
+        update: (Float) -> Unit,
     ) {
         val video = settings.kind == AppendKind.VIDEO
         val geometry = if (video) {
@@ -299,16 +300,16 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
             val intermediate = File.createTempFile("append-video-", ".mp4", cache)
             try {
                 if (settings.encoding.videoAudio == AppendVideoAudio.FLAC) args += listOf("-strict", "experimental")
-                process(settings, AppendMethod.ENCODE, args, intermediate, token, total, muxer = "mp4")
+                process(settings, AppendMethod.ENCODE, args, intermediate, token, total, update, muxer = "mp4")
                 val remux = appendArguments() + listOf(
                     "-protocol_whitelist", "file", "-i", intermediate.absolutePath, "-map", "0", "-c", "copy",
                 )
-                process(settings, AppendMethod.ENCODE, remux, staged, token, total = null)
+                process(settings, AppendMethod.ENCODE, remux, staged, token, total = null, update = update)
             } finally {
                 intermediate.delete()
             }
         } else {
-            process(settings, AppendMethod.ENCODE, args, staged, token, total)
+            process(settings, AppendMethod.ENCODE, args, staged, token, total, update)
         }
         val streams = probeMedia(staged.absolutePath, settings.target.name).streams.orEmpty()
         if (streams.count { it.type == "audio" } != audioCount ||
@@ -324,18 +325,12 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         staged: File,
         token: ExportCancellation,
         total: Long?,
+        update: (Float) -> Unit,
         muxer: String = settings.muxer,
     ) {
         token.check()
-        withContext(Dispatchers.Main.immediate) {
-            if (operation === token) state = state.copy(method = method, progress = null)
-        }
         val session = runFfmpeg(args + appendOutputArgs(settings, staged, muxer), token) { time ->
-            if (total != null && time > 0) viewModelScope.launch {
-                if (operation === token && state.method == method && !state.cancelling) {
-                    state = state.copy(progress = (time / total).toFloat().coerceIn(0f, .99f))
-                }
-            }
+            if (total != null && time > 0) update((time / total).toFloat())
         }
         token.check()
         if (!ReturnCode.isSuccess(session.returnCode) || staged.length() == 0L) {
@@ -349,17 +344,6 @@ internal class AppendModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun cancel() {
-        if (state.running) state = state.copy(cancelling = true)
-        operation?.cancel()
-    }
-
-    fun clearError() { state = state.copy(error = null) }
-
-    override fun onCleared() {
-        operation?.cancel()
-        super.onCleared()
-    }
 }
 
 private fun appendArguments() = mutableListOf(

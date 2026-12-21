@@ -38,6 +38,31 @@ internal class TimelineStreamCopy(context: Context) {
     private val access = MediaAccess(context)
     private val cache = context.cacheDir
 
+    suspend fun frameWindow(source: SourceVideo, positionUs: Long, fromUs: Long, toUs: Long, token: ExportCancellation): List<Long> {
+        val stream = source.videoStream?.index?.toString() ?: return emptyList()
+        val origin = source.info.startTime.toMicros() ?: 0L
+        val end = copyTime(origin + toUs)
+        val seek = if (fromUs > 0L) copyTime(origin + fromUs) else ""
+        val timestamps = mutableListOf<Long>()
+        suspend fun probe(interval: String) {
+            readPackets(access.inputParameter(source.uri), "saf", stream, token, interval) { packet ->
+                val time = packet.ptsUs - origin
+                if (time >= 0L) timestamps += time
+            }
+        }
+        if (seek.isEmpty()) {
+            probe("%$end")
+        } else {
+            try {
+                probe("$seek%$end")
+            } catch (ex: IOException) {
+                Log.d(LOG_TAG, "Seeking while reading frames in ${source.name}", ex)
+            }
+            if (timestamps.none { it <= positionUs }) probe("%$end")
+        }
+        return timestamps.distinct().sorted()
+    }
+
     suspend fun plan(source: SourceVideo, stream: Int, edit: TimelineEdit, token: ExportCancellation): TimelineCopyPlan.Cut? {
         try {
             val startUs = source.info.startTime.toMicros() ?: 0L
@@ -208,12 +233,13 @@ internal class TimelineStreamCopy(context: Context) {
         }
     }
 
-    private suspend fun readPackets(input: String, protocol: String, selector: String?, token: ExportCancellation,
+    private suspend fun readPackets(input: String, protocol: String, selector: String?, token: ExportCancellation, interval: String? = null,
         accept: (TimedPacket) -> Unit) {
         val packets = File.createTempFile("copy-packets-", ".txt", cache)
         try {
             val args = mutableListOf("-v", "error", "-protocol_whitelist", protocol)
             if (selector != null) args += listOf("-select_streams", selector)
+            if (interval != null) args += listOf("-read_intervals", interval)
             args += listOf("-show_packets", "-show_entries", "packet=stream_index,pts_time,duration_time,flags",
                 "-of", "compact=p=0", "-o", packets.absolutePath, "-i", input)
             token.check()

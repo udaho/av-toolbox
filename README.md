@@ -44,7 +44,8 @@ The app module declares `versionName` and `versionCode` in Gradle, following Rea
 1. Choose a video from Android Files, use **Open with → AVToolbox** from a file manager, or reopen a file from **Recent files** on the home screen. AVToolbox remembers up to 32 opened or saved audio and video files. Tap **Undo** after removing an entry to put it back.
 2. Play or scrub the video. Use **Preview audio** to switch among playable tracks.
 3. Check the tracks and tap **Export** to save each as a separate file. **Match source** uses a compatible format for each track whenever possible. You can also choose a specific output format. Under **Audio encoding**, select the method or set bitrate or Vorbis quality, sample rate, and channels for re-encoding.
-4. Open a finished file, tap **Edit tags** next to its name, or share the batch from the export result.
+4. Review the proposed filenames, destination, duration, and method for each output. Start the export or choose a location for **Save As**. Long exports continue while you use other apps.
+5. Open **Export history** to follow the progress of each file, retry unsaved extraction tracks, or open, share, and edit the tags of a finished output. Enable notifications in the app to see when jobs finish.
 
 Audio output supports MP3, Ogg Vorbis, Ogg Opus, FLAC, WAV, and M4A (AAC). AVToolbox defaults to stream copy for compatible tracks and re-encodes when conversion or validation requires it. When a device lacks playback support for a source codec, tracks may still be available for export. Encoding surround audio to MP3 mixes it down to stereo.
 
@@ -56,7 +57,7 @@ Tap **MediaInfo** below the filename to inspect its modified time, container, du
 
 ## Trim and join media
 
-- Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Add more cuts as needed. Each selected audio track uses the same kept ranges when exporting audio from video. Turn on **Preview edits** in the timeline to play the kept sections together.
+- Drag the handles below the preview to set the export start and end. Tap **Exact times** to enter timestamps. Pinch the waveform and thumbnails to zoom, or use **Zoom in** and **Zoom out**. Use **Previous frame** and **Next frame** to move the video playhead precisely. Tap **Add cut at playhead** to exclude a section, then drag its handles or enter its timestamps. Turn on **Preview edits** to play the kept sections together or select a cut and tap **Loop across cut** to check the join.
 - After trimming or cutting a video, tap **Save edited video as** to save a new MP4 or Matroska file with the primary video and all audio tracks. Under **Video encoding**, choose the container, codec, bitrate, resolution, frame rate, and audio encoding. Stream copy is the default for compatible streams. Video cuts align to keyframes, and audio-only cuts align to packet boundaries. If a cut moves, AVToolbox shows total time added and removed before you choose to keep the stream copy or re-encode using the requested edit. You can still export selected audio tracks separately.
 - Use **Choose audio** to make the same edits to a music file. Tap **Save As** and choose MP3, Ogg Vorbis, Ogg Opus, FLAC, WAV, or M4A (AAC). **Audio encoding** controls the conversion.
 - Use **Append files** to join two or more audio or video files in the order shown. Append copies encoded streams when their parameters match and the selected output supports them. If stream copy is incompatible or fails validation, AVToolbox re-encodes the join and shows the method used in the result.
