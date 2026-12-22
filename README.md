@@ -35,7 +35,7 @@ The Android package is `com.humga.avtoolbox`. The app supports Android 7.0 and n
 
 ## Versioning
 
-The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Keep both values unchanged for routine changes. Update them together when a release version is explicitly chosen. The current version is 0.1.7 with version code 8. Tap the app icon or open **Settings → About** to see the installed version and the build timestamp. The timestamp uses local time by default, and the **UTC** toggle applies to file dates across AVToolbox. [App build configuration](app/build.gradle.kts)
+The app module declares `versionName` and `versionCode` in Gradle, following ReadWithMe. Keep both values unchanged for routine changes. Update them together when a release version is explicitly chosen. The current version is 0.1.8 with version code 9. Tap the app icon or open **Settings → About** to see the installed version and the build timestamp. The timestamp uses local time by default, and the **UTC** toggle applies to file dates across AVToolbox. [App build configuration](app/build.gradle.kts)
 
 [↑ Top](#top)
 
