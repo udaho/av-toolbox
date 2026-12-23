@@ -8,71 +8,102 @@ import com.arthenica.ffmpegkit.ReturnCode
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
-import kotlin.math.abs
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.ceil
+import kotlin.math.roundToInt
+import kotlin.math.roundToLong
+
+internal sealed interface WaveformData {
+    data class ChannelPeaks(val minimum: FloatArray, val maximum: FloatArray)
+    data class Peaks(val channels: List<ChannelPeaks>, val samplesPerBucket: Long) : WaveformData
+    data class Samples(val channels: List<FloatArray>) : WaveformData
+}
+
+private const val WAVEFORM_BUCKETS = 2_048
+internal const val MAX_WAVEFORM_SAMPLES = 8_192
+private val channelLevel = Regex("lavfi\\.astats\\.(\\d+)\\.(Min|Max)_level=(.+)")
 
 internal class TimelineMedia(private val context: Context) {
     private val packets = TimelineStreamCopy(context)
     private var nearby = emptyList<Long>()
 
-    suspend fun waveform(source: SourceVideo, track: Int, range: MediaRange, token: ExportCancellation): FloatArray? {
-        val duration = range.length
-        val sampleRate = (4_000_000L / duration.coerceAtLeast(1)).coerceIn(64L, 600L)
-        val length = (duration.toDouble() * sampleRate / 1_000).toLong().coerceAtLeast(1)
-        val pcm = File.createTempFile("timeline-wave-", ".pcm", context.cacheDir)
+    suspend fun waveform(
+        source: SourceVideo,
+        track: Int,
+        range: MediaRange,
+        rate: Int,
+        sampleChannels: Int?,
+        token: ExportCancellation,
+    ): WaveformData? {
+        val samples = sampleChannels != null
+        val count = ceil(range.length.toDouble() * rate / 1_000.0).toLong().coerceAtLeast(1)
+        require(!samples || count <= MAX_WAVEFORM_SAMPLES)
+        val file = File.createTempFile("timeline-wave-", if (samples) ".pcm" else ".txt", context.cacheDir)
         try {
-            val input = inputArgs(MediaAccess(context).inputParameter(source.uri), "saf")
-            if (range.start > 0L) input.addAll(input.indexOf("-i"), listOf("-ss", ffmpegTime(range.start)))
-            val args = input + listOf(
-                "-map", "0:$track", "-af", "aeval=abs(val(ch)):c=same,aresample=$sampleRate:async=1:first_pts=0",
-                "-ac", "1", "-c:a", "pcm_s16le",
-                "-t", ffmpegTime(duration), "-f", "s16le", pcm.absolutePath,
-            )
+            val args = inputArgs(MediaAccess(context).inputParameter(source.uri), "saf")
+            if (range.start > 0L) args.addAll(args.indexOf("-i"), listOf("-ss", ffmpegTime(range.start)))
+
+            val sourceFilter = "aresample=$rate:async=1:first_pts=0," +
+                "apad=whole_len=$count,atrim=end_sample=$count,aformat=sample_fmts=flt"
+            val bucket = if (samples) 1L else (count / WAVEFORM_BUCKETS + if (count % WAVEFORM_BUCKETS == 0L) 0 else 1)
+            val filter = if (samples) sourceFilter else "$sourceFilter,asetnsamples=n=$bucket:p=0," +
+                "astats=metadata=1:reset=1:measure_perchannel=Min_level+Max_level:measure_overall=none," +
+                "ametadata=mode=print:file=${file.absolutePath}"
+            args += listOf("-map", "0:$track", "-af", filter)
+            args += if (samples) listOf("-c:a", "pcm_f32le", "-f", "f32le", file.absolutePath) else listOf("-f", "null", "-")
             val session = runFfmpeg(args, token) {}
             token.check()
-            if (!ReturnCode.isSuccess(session.returnCode) || pcm.length() == 0L) return null
-            val peaks = FloatArray(minOf(length, 1_200L).toInt())
-            pcm.inputStream().buffered().use { input ->
-                val buffer = ByteArray(16_384)
-                var position = 0L
-                var first = -1
-                while (true) {
-                    token.check()
-                    val count = input.read(buffer)
-                    if (count < 0) break
-                    for (index in 0 until count) {
-                        val byte = buffer[index].toInt() and 255
-                        if (first < 0) {
-                            first = byte
-                        } else {
-                            val sample = (first or (byte shl 8)).toShort().toInt()
-                            val bin = (position * peaks.size / length).coerceAtMost(peaks.lastIndex.toLong()).toInt()
-                            peaks[bin] = maxOf(peaks[bin], abs(sample) / 32768f)
-                            position++
-                            first = -1
-                        }
-                    }
-                }
+            if (!ReturnCode.isSuccess(session.returnCode) || file.length() == 0L) return null
+            return if (sampleChannels != null) {
+                val pcm = ByteBuffer.wrap(file.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
+                val frames = pcm.limit() / sampleChannels
+                WaveformData.Samples(List(sampleChannels) { channel ->
+                    FloatArray(frames) { index -> pcm[index * sampleChannels + channel].let { if (it.isFinite()) it else 0f } }
+                })
+            } else {
+                readPeaks(file, bucket)
             }
-            return peaks
         } finally {
-            pcm.delete()
+            file.delete()
         }
+    }
+
+    private fun readPeaks(file: File, bucket: Long): WaveformData.Peaks? {
+        val minimum = sortedMapOf<Int, MutableList<Float>>()
+        val maximum = sortedMapOf<Int, MutableList<Float>>()
+        file.forEachLine { line ->
+            val (_, channel, bound, level) = channelLevel.matchEntire(line)?.groupValues ?: return@forEachLine
+            val value = level.toFloatOrNull()?.takeIf { it.isFinite() } ?: 0f
+            val levels = if (bound == "Min") minimum else maximum
+            levels.getOrPut(channel.toInt()) { mutableListOf() }.add(value)
+        }
+        if (minimum.isEmpty() || minimum.keys != maximum.keys) return null
+        val channels = minimum.map { (channel, low) ->
+            val high = maximum.getValue(channel)
+            if (low.size != high.size) return null
+            WaveformData.ChannelPeaks(low.toFloatArray(), high.toFloatArray())
+        }
+        return WaveformData.Peaks(channels, bucket)
     }
 
     suspend fun thumbnails(source: SourceVideo, range: MediaRange, count: Int): List<Bitmap?> {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, source.uri)
+            val slotDurationUs = range.length * 1_000.0 / count
             return List(count) { offset ->
                 currentCoroutineContext().ensureActive()
-                val timeUs = (range.start + range.length * (offset + .5) / count).toLong() * 1_000L
+                val timeUs = range.start * 1_000L + ((offset + .5) * slotDurationUs).roundToLong()
                 val option = MediaMetadataRetriever.OPTION_CLOSEST
                 if (Build.VERSION.SDK_INT >= 27) {
-                    retriever.getScaledFrameAtTime(timeUs, option, 160, 96)
+                    retriever.getScaledFrameAtTime(timeUs, option, 400, 400)
                 } else {
                     val frame = retriever.getFrameAtTime(timeUs, option)
                     frame?.let {
-                        Bitmap.createScaledBitmap(it, 160, 96, true).also { scaled -> if (it !== scaled) it.recycle() }
+                        val factor = 400f / maxOf(it.width, it.height)
+                        if (factor >= 1f) it else Bitmap.createScaledBitmap(it, (it.width * factor).roundToInt().coerceAtLeast(1),
+                            (it.height * factor).roundToInt().coerceAtLeast(1), true).also { scaled -> if (it !== scaled) it.recycle() }
                     }
                 }
             }

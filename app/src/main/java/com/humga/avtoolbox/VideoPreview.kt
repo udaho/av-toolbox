@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -294,6 +295,10 @@ internal fun VideoPreview(
         if (exportActive) player.pause()
     }
 
+    val playbackEnabled = ready && !failure && !exportActive
+    val playbackMark = if (ended) Mark.REPLAY else if (playRequested) Mark.PAUSE else Mark.PLAY
+    val playbackLabel = if (ended) "Replay" else if (playRequested) "Pause" else "Play"
+    val toggle = { togglePlayback(player) }
     val shape = RoundedCornerShape(22.dp)
     Column(Modifier.fillMaxWidth().clip(shape).background(Panel).border(1.dp, Line, shape)) {
         if (source.hasVideo) BoxWithConstraints(
@@ -319,7 +324,7 @@ internal fun VideoPreview(
                 CircularProgressIndicator(Modifier.size(25.dp), color = Lilac, strokeWidth = 2.dp)
             } else if ((!playRequested || ended) && ready && !exportActive) {
                 IconButton(
-                    onClick = { togglePlayback(player) },
+                    onClick = toggle,
                     modifier = Modifier.size(56.dp).background(Ink.copy(alpha = 0.86f), CircleShape)
                         .border(1.dp, Paper.copy(alpha = 0.32f), CircleShape),
                 ) {
@@ -333,10 +338,8 @@ internal fun VideoPreview(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                IconButton(enabled = ready && !exportActive, onClick = { togglePlayback(player) }) {
-                    val mark = if (ended) Mark.REPLAY else if (playRequested) Mark.PAUSE else Mark.PLAY
-                    val description = if (ended) "Replay" else if (playRequested) "Pause" else "Play"
-                    Glyph(mark, if (ready && !exportActive) Paper else Muted, 16.dp, description)
+                IconButton(enabled = playbackEnabled, onClick = toggle) {
+                    Glyph(playbackMark, if (playbackEnabled) Paper else Muted, 16.dp, playbackLabel)
                 }
                 val elapsed = activeRanges.previewTime(position)
                 val progress = if (duration > 0) (elapsed.toDouble() / duration).toFloat().coerceIn(0f, 1f) else 0f
@@ -412,7 +415,16 @@ internal fun VideoPreview(
                     previewEdits = loopRanges.isNotEmpty() || !previewEdits
                     loop = null
                 }, loop = loop.takeIf { loopRanges.isNotEmpty() }, toggleLoop = { loop = it }, stepFrame = frameStep,
-                seek = ::seekSource)
+                seek = ::seekSource,
+                playbackButton = {
+                    FilledIconButton(
+                        enabled = playbackEnabled,
+                        onClick = toggle,
+                        modifier = Modifier.size(48.dp).semantics { contentDescription = "$playbackLabel timeline preview" },
+                    ) {
+                        Glyph(playbackMark, if (playbackEnabled) Ink else Muted, 20.dp)
+                    }
+                })
             if (frameError) Text("No frame to step to here.", Modifier.padding(horizontal = 13.dp, vertical = 5.dp), color = Muted,
                 style = MaterialTheme.typography.bodySmall)
         }

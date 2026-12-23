@@ -83,7 +83,10 @@ internal fun AVToolboxTheme(content: @Composable () -> Unit) {
     )
 }
 
-internal enum class Mark { WAVE, VIDEO, FOLDER, PLAY, PAUSE, CHECK, CHEVRON, DOWNLOAD, SHARE, FILE, CLOSE, LOCK, REPLAY, SETTINGS, BACK }
+internal enum class Mark {
+    WAVE, VIDEO, FOLDER, PLAY, PAUSE, CHECK, CHEVRON, DOWNLOAD, SHARE, FILE, CLOSE, LOCK, REPLAY, SETTINGS, BACK,
+    UNDO, REDO, ZOOM_IN, ZOOM_OUT, EARLIER, LATER, PREVIOUS_FRAME, NEXT_FRAME, SET_START, SET_END, COLLAPSE,
+}
 
 @Composable
 internal fun Glyph(
@@ -162,6 +165,47 @@ internal fun Glyph(
                     polygon(20f, 12f, 5f, 12f, color = color, stroke = stroke)
                     polygon(11f, 6f, 5f, 12f, 11f, 18f, color = color, stroke = stroke)
                 }
+                Mark.UNDO, Mark.REDO -> {
+                    val flip = if (mark == Mark.UNDO) 1f else -1f
+                    scale(flip, 1f, pivot = Offset(12f, 12f)) {
+                        polygon(8.5f, 4.5f, 3.5f, 9.5f, 8.5f, 14.5f, color = color, stroke = stroke)
+                        val curve = Path().apply {
+                            moveTo(4f, 9.5f)
+                            lineTo(14.5f, 9.5f)
+                            cubicTo(22f, 9.5f, 22f, 19.5f, 14.5f, 19.5f)
+                            lineTo(11f, 19.5f)
+                        }
+                        drawPath(curve, color, style = stroke)
+                    }
+                }
+                Mark.ZOOM_IN, Mark.ZOOM_OUT -> {
+                    drawCircle(color, 6f, Offset(10f, 10f), style = stroke)
+                    polygon(14.5f, 14.5f, 20f, 20f, color = color, stroke = stroke)
+                    polygon(7f, 10f, 13f, 10f, color = color, stroke = stroke)
+                    if (mark == Mark.ZOOM_IN) polygon(10f, 7f, 10f, 13f, color = color, stroke = stroke)
+                }
+                Mark.EARLIER, Mark.LATER -> {
+                    val flip = if (mark == Mark.EARLIER) 1f else -1f
+                    scale(flip, 1f, pivot = Offset(12f, 12f)) {
+                        polygon(14.5f, 6f, 8.5f, 12f, 14.5f, 18f, color = color, stroke = stroke)
+                    }
+                }
+                Mark.PREVIOUS_FRAME, Mark.NEXT_FRAME -> {
+                    val flip = if (mark == Mark.NEXT_FRAME) 1f else -1f
+                    scale(flip, 1f, pivot = Offset(12f, 12f)) {
+                        polygon(6f, 6f, 15f, 12f, 6f, 18f, close = true, color = color, stroke = stroke)
+                        polygon(18f, 6f, 18f, 18f, color = color, stroke = stroke)
+                    }
+                }
+                Mark.SET_START, Mark.SET_END -> {
+                    val flip = if (mark == Mark.SET_START) 1f else -1f
+                    scale(flip, 1f, pivot = Offset(12f, 12f)) {
+                        polygon(8f, 5f, 5f, 5f, 5f, 19f, 8f, 19f, color = color, stroke = stroke)
+                        polygon(18.5f, 12f, 9.5f, 12f, 13.5f, 8f, color = color, stroke = stroke)
+                        polygon(9.5f, 12f, 13.5f, 16f, color = color, stroke = stroke)
+                    }
+                }
+                Mark.COLLAPSE -> polygon(6.5f, 14.8f, 12f, 9.4f, 17.5f, 14.8f, color = color, stroke = stroke)
             }
         }
     }
